@@ -23,20 +23,28 @@ from .const import (
     CONF_STT_MODEL,
     CONF_TTS_MODEL,
     DOMAIN,
+    SUBENTRY_TYPE_AI_TASK_DATA,
+    SUBENTRY_TYPE_AI_TASK_EVALUATE,
+    SUBENTRY_TYPE_AI_TASK_IMAGE,
+    SUBENTRY_TYPE_CONVERSATION,
+    SUBENTRY_TYPE_STT,
+    SUBENTRY_TYPE_TTS,
     get_recommended_model,
 )
+
+PARALLEL_UPDATES = 0
 
 
 def _subentry_default_model(entry: ConfigEntry, subentry: ConfigSubentry) -> str:
     """Return the display model for a subentry device."""
     rec_model = get_recommended_model(entry.data, subentry.subentry_type)
-    if subentry.subentry_type == "ai_task_image":
+    if subentry.subentry_type == SUBENTRY_TYPE_AI_TASK_IMAGE:
         if subentry.data.get(CONF_RECOMMENDED, True):
             return rec_model
         return str(subentry.data.get(CONF_IMAGE_MODEL) or rec_model)
-    if subentry.subentry_type == "stt":
+    if subentry.subentry_type == SUBENTRY_TYPE_STT:
         return str(subentry.data.get(CONF_STT_MODEL) or rec_model)
-    if subentry.subentry_type == "tts":
+    if subentry.subentry_type == SUBENTRY_TYPE_TTS:
         return str(subentry.data.get(CONF_TTS_MODEL) or rec_model)
     if subentry.data.get(CONF_RECOMMENDED, True):
         return rec_model
@@ -61,7 +69,7 @@ async def async_setup_entry(
 
 
 class GigaChatSubentryUsageSensor(RestoreSensor):
-    """Sensor tracking tokens, images, TTS characters, or STT requests."""
+    """Sensor tracking tokens, images, TTS characters, RAG queries, or STT requests."""
 
     _attr_has_entity_name = True
     _attr_state_class = SensorStateClass.TOTAL_INCREASING
@@ -76,8 +84,12 @@ class GigaChatSubentryUsageSensor(RestoreSensor):
         self._extra_attrs: dict[str, Any] = {"requests_count": 0}
 
         stype = subentry.subentry_type
-        if stype in ("conversation", "ai_task_data"):
-            self._attr_name = "Потрачено токенов"
+        if stype in (
+            SUBENTRY_TYPE_CONVERSATION,
+            SUBENTRY_TYPE_AI_TASK_DATA,
+            SUBENTRY_TYPE_AI_TASK_EVALUATE,
+        ):
+            self._attr_translation_key = "tokens_used"
             self._attr_native_unit_of_measurement = "tokens"
             self._attr_icon = "mdi:counter"
             self._extra_attrs.update(
@@ -87,16 +99,16 @@ class GigaChatSubentryUsageSensor(RestoreSensor):
                     "last_request_tokens": 0,
                 }
             )
-        elif stype == "ai_task_image":
-            self._attr_name = "Сгенерировано изображений"
+        elif stype == SUBENTRY_TYPE_AI_TASK_IMAGE:
+            self._attr_translation_key = "images_generated"
             self._attr_native_unit_of_measurement = "img"
             self._attr_icon = "mdi:image-multiple"
-        elif stype == "tts":
-            self._attr_name = "Озвучено символов"
+        elif stype == SUBENTRY_TYPE_TTS:
+            self._attr_translation_key = "characters_synthesized"
             self._attr_native_unit_of_measurement = "chars"
             self._attr_icon = "mdi:script-text-outline"
         else:
-            self._attr_name = "Распознано запросов"
+            self._attr_translation_key = "requests_recognized"
             self._attr_native_unit_of_measurement = "req"
             self._attr_icon = "mdi:microphone-message"
 
@@ -178,7 +190,7 @@ class GigaChatSubentryCostSensor(RestoreSensor):
     """Sensor tracking estimated cost in RUB for a subentry."""
 
     _attr_has_entity_name = True
-    _attr_name = "Затраты"
+    _attr_translation_key = "estimated_cost"
     _attr_native_unit_of_measurement = "RUB"
     _attr_device_class = SensorDeviceClass.MONETARY
     _attr_state_class = SensorStateClass.TOTAL

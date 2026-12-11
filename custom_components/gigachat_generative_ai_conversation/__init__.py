@@ -1,8 +1,13 @@
 """The Sber GigaChat AI integration."""
 
+from __future__ import annotations
+
+from dataclasses import dataclass, field
 import logging
 from types import MappingProxyType
+from typing import Any
 
+from homeassistant.components import ai_task
 from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import (
@@ -14,22 +19,23 @@ from homeassistant.helpers import (
 
 from .const import (
     CONF_CHAT_MODEL,
+    CONF_CLOUD_RU_API_KEY,
     CONF_IMAGE_MODEL,
     CONF_LLM_HASS_API,
     CONF_MAX_TOKENS,
     CONF_PROMPT,
     CONF_RECOMMENDED,
+    CONF_SPEECH_AUTH_KEY,
     CONF_STT_MODEL,
     CONF_TEMPERATURE,
     CONF_TTS_MODEL,
     CONF_TTS_VOICE,
+    DEFAULT_AI_TASK_EVALUATE_NAME,
     DEFAULT_AI_TASK_IMAGE_NAME,
     DEFAULT_AI_TASK_NAME,
     DEFAULT_CHAT_MODEL,
     DEFAULT_CONVERSATION_NAME,
-    DEFAULT_IMAGE_MODEL,
     DEFAULT_PROMPT,
-    DEFAULT_STT_MODEL,
     DEFAULT_STT_NAME,
     DEFAULT_TTS_MODEL,
     DEFAULT_TTS_NAME,
@@ -38,21 +44,41 @@ from .const import (
     PLATFORMS,
     RECOMMENDED_AI_TASK_IMAGE_OPTIONS,
     RECOMMENDED_AI_TASK_OPTIONS,
+    RECOMMENDED_EVALUATE_OPTIONS,
     RECOMMENDED_MAX_TOKENS,
     RECOMMENDED_STT_OPTIONS,
     RECOMMENDED_TEMPERATURE,
+    SUBENTRY_TYPE_AI_TASK_DATA,
+    SUBENTRY_TYPE_AI_TASK_EVALUATE,
+    SUBENTRY_TYPE_AI_TASK_IMAGE,
+    SUBENTRY_TYPE_CONVERSATION,
+    SUBENTRY_TYPE_STT,
+    SUBENTRY_TYPE_TTS,
     get_recommended_model,
 )
 
 _LOGGER = logging.getLogger(__name__)
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
+_SUPPORTS_EVALUATE = bool(
+    getattr(ai_task.AITaskEntityFeature, "EVALUATE", 0)
+) and hasattr(ai_task, "EvaluationTaskResult")
 
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+
+@dataclass
+class GigaChatRuntimeData:
+    """Runtime cache for Sber OAuth tokens and quota balances."""
+
+    tokens: dict[str, dict[str, Any]] = field(default_factory=dict)
+    sber_balance: dict[str, Any] = field(default_factory=dict)
+
+
+type GigaChatConfigEntry = ConfigEntry[GigaChatRuntimeData]
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: GigaChatConfigEntry) -> bool:
     """Set up Sber GigaChat AI from a config entry."""
-    hass.data.setdefault(DOMAIN, {})
-    hass.data[DOMAIN].setdefault("_tokens", {})
-    hass.data[DOMAIN][entry.entry_id] = entry.data
+    entry.runtime_data = GigaChatRuntimeData()
 
     entity_registry = er.async_get(hass)
     for ent in er.async_entries_for_config_entry(entity_registry, entry.entry_id):
@@ -64,7 +90,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     existing_types = {sub.subentry_type for sub in entry.subentries.values()}
 
-    if "conversation" not in existing_types:
+    if SUBENTRY_TYPE_CONVERSATION not in existing_types:
         raw_api = entry.options.get(CONF_LLM_HASS_API, [llm.LLM_API_ASSIST])
         if isinstance(raw_api, str):
             llm_apis = [raw_api] if raw_api != "none" else [llm.LLM_API_ASSIST]
@@ -86,14 +112,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             entry,
             ConfigSubentry(
                 data=MappingProxyType(conv_opts),
-                subentry_type="conversation",
+                subentry_type=SUBENTRY_TYPE_CONVERSATION,
                 title=DEFAULT_CONVERSATION_NAME,
                 unique_id=None,
             ),
         )
     else:
         for sub in list(entry.subentries.values()):
-            if sub.subentry_type == "conversation":
+            if sub.subentry_type == SUBENTRY_TYPE_CONVERSATION:
                 new_data = dict(sub.data)
                 api_val = new_data.get(CONF_LLM_HASS_API)
                 if api_val in ("none", ["none"]):
@@ -107,30 +133,30 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                         entry, sub, data=new_data
                     )
 
-    if entry.data.get("cloud_ru_api_key") or entry.data.get("speech_auth_key"):
-        if "stt" not in existing_types:
+    if entry.data.get(CONF_CLOUD_RU_API_KEY) or entry.data.get(CONF_SPEECH_AUTH_KEY):
+        if SUBENTRY_TYPE_STT not in existing_types:
             hass.config_entries.async_add_subentry(
                 entry,
                 ConfigSubentry(
                     data=MappingProxyType(RECOMMENDED_STT_OPTIONS),
-                    subentry_type="stt",
+                    subentry_type=SUBENTRY_TYPE_STT,
                     title=DEFAULT_STT_NAME,
                     unique_id=None,
                 ),
             )
         else:
             for sub in list(entry.subentries.values()):
-                if sub.subentry_type == "stt" and not sub.data:
+                if sub.subentry_type == SUBENTRY_TYPE_STT and not sub.data:
                     hass.config_entries.async_update_subentry(
                         entry, sub, data=dict(RECOMMENDED_STT_OPTIONS)
                     )
 
-        if "tts" not in existing_types:
+        if SUBENTRY_TYPE_TTS not in existing_types:
             default_tts_model = (
                 "SaluteSpeech"
                 if (
-                    entry.data.get("speech_auth_key")
-                    and not entry.data.get("cloud_ru_api_key")
+                    entry.data.get(CONF_SPEECH_AUTH_KEY)
+                    and not entry.data.get(CONF_CLOUD_RU_API_KEY)
                 )
                 else DEFAULT_TTS_MODEL
             )
@@ -142,19 +168,22 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 entry,
                 ConfigSubentry(
                     data=MappingProxyType(tts_opts),
-                    subentry_type="tts",
+                    subentry_type=SUBENTRY_TYPE_TTS,
                     title=DEFAULT_TTS_NAME,
                     unique_id=None,
                 ),
             )
         else:
             for sub in list(entry.subentries.values()):
-                if sub.subentry_type == "tts" and CONF_TTS_MODEL not in sub.data:
+                if (
+                    sub.subentry_type == SUBENTRY_TYPE_TTS
+                    and CONF_TTS_MODEL not in sub.data
+                ):
                     default_tts_model = (
                         "SaluteSpeech"
                         if (
-                            entry.data.get("speech_auth_key")
-                            and not entry.data.get("cloud_ru_api_key")
+                            entry.data.get(CONF_SPEECH_AUTH_KEY)
+                            and not entry.data.get(CONF_CLOUD_RU_API_KEY)
                         )
                         else DEFAULT_TTS_MODEL
                     )
@@ -166,41 +195,52 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                         entry, sub, data=new_tts_data
                     )
 
-    if "ai_task_data" not in existing_types:
+    if SUBENTRY_TYPE_AI_TASK_DATA not in existing_types:
         hass.config_entries.async_add_subentry(
             entry,
             ConfigSubentry(
                 data=MappingProxyType(RECOMMENDED_AI_TASK_OPTIONS),
-                subentry_type="ai_task_data",
+                subentry_type=SUBENTRY_TYPE_AI_TASK_DATA,
                 title=DEFAULT_AI_TASK_NAME,
                 unique_id=None,
             ),
         )
     else:
         for sub in list(entry.subentries.values()):
-            if sub.subentry_type == "ai_task_data" and not sub.data:
+            if sub.subentry_type == SUBENTRY_TYPE_AI_TASK_DATA and not sub.data:
                 hass.config_entries.async_update_subentry(
                     entry, sub, data=dict(RECOMMENDED_AI_TASK_OPTIONS)
                 )
 
-    if "ai_task_image" not in existing_types:
+    if SUBENTRY_TYPE_AI_TASK_IMAGE not in existing_types:
         hass.config_entries.async_add_subentry(
             entry,
             ConfigSubentry(
                 data=MappingProxyType(RECOMMENDED_AI_TASK_IMAGE_OPTIONS),
-                subentry_type="ai_task_image",
+                subentry_type=SUBENTRY_TYPE_AI_TASK_IMAGE,
                 title=DEFAULT_AI_TASK_IMAGE_NAME,
                 unique_id=None,
             ),
         )
     else:
         for sub in list(entry.subentries.values()):
-            if sub.subentry_type == "ai_task_image" and not sub.data:
+            if sub.subentry_type == SUBENTRY_TYPE_AI_TASK_IMAGE and not sub.data:
                 hass.config_entries.async_update_subentry(
                     entry,
                     sub,
                     data=dict(RECOMMENDED_AI_TASK_IMAGE_OPTIONS),
                 )
+
+    if _SUPPORTS_EVALUATE and SUBENTRY_TYPE_AI_TASK_EVALUATE not in existing_types:
+        hass.config_entries.async_add_subentry(
+            entry,
+            ConfigSubentry(
+                data=MappingProxyType(RECOMMENDED_EVALUATE_OPTIONS),
+                subentry_type=SUBENTRY_TYPE_AI_TASK_EVALUATE,
+                title=DEFAULT_AI_TASK_EVALUATE_NAME,
+                unique_id=None,
+            ),
+        )
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
@@ -210,16 +250,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
     for sub in entry.subentries.values():
         rec_model = get_recommended_model(entry.data, sub.subentry_type)
-        if sub.subentry_type in ("conversation", "ai_task_data", "ai_task_image"):
+        if sub.subentry_type in (
+            SUBENTRY_TYPE_CONVERSATION,
+            SUBENTRY_TYPE_AI_TASK_DATA,
+            SUBENTRY_TYPE_AI_TASK_IMAGE,
+            SUBENTRY_TYPE_AI_TASK_EVALUATE,
+        ):
             if sub.data.get(CONF_RECOMMENDED, True):
                 disp_model = rec_model
-            elif sub.subentry_type == "ai_task_image":
+            elif sub.subentry_type == SUBENTRY_TYPE_AI_TASK_IMAGE:
                 disp_model = str(sub.data.get(CONF_IMAGE_MODEL) or rec_model)
             else:
                 disp_model = str(sub.data.get(CONF_CHAT_MODEL) or rec_model)
-        elif sub.subentry_type == "stt":
+        elif sub.subentry_type == SUBENTRY_TYPE_STT:
             disp_model = str(sub.data.get(CONF_STT_MODEL) or rec_model)
-        elif sub.subentry_type == "tts":
+        elif sub.subentry_type == SUBENTRY_TYPE_TTS:
             disp_model = str(sub.data.get(CONF_TTS_MODEL) or rec_model)
         else:
             disp_model = rec_model
@@ -239,20 +284,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 model=disp_model,
             )
 
-    entry.async_on_unload(entry.add_update_listener(async_update_options))
-
     return True
 
 
-async def async_update_options(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Handle options update."""
-    await hass.config_entries.async_reload(entry.entry_id)
-
-
-async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+async def async_unload_entry(hass: HomeAssistant, entry: GigaChatConfigEntry) -> bool:
     """Unload a config entry."""
-    unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-    if unload_ok:
-        hass.data[DOMAIN].pop(entry.entry_id, None)
-    return unload_ok
+    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 

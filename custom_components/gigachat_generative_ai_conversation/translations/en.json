@@ -2,35 +2,63 @@
   "config": {
     "abort": {
       "already_configured": "Service is already configured",
+      "reauth_successful": "Authentication updated successfully",
       "reconfigure_successful": "Configuration updated successfully"
     },
     "error": {
-      "missing_credentials": "Please provide either a Cloud.ru API Key or a Sber Studio Authorization Key."
+      "cannot_connect": "Failed to connect to Sber GigaChat / Cloud.ru API",
+      "invalid_auth": "Invalid API key or incompatible scope",
+      "missing_credentials": "Provide a Cloud.ru API Key, a Sber Studio Key, or both."
     },
     "step": {
       "user": {
-        "title": "Connect Sber GigaChat AI (Cloud.ru + Sber Studio)",
-        "description": "For full support of all 5 services, we recommend providing both Key 1 (Cloud.ru — SaluteSpeech TTS & GigaChat 3 / GigaASR) and Key 2 (Sber Studio — LLM, Audio STT fallback, Vision & Kandinsky 3.1). Leave Key 3 empty unless you have a legacy SaluteSpeech key.",
+        "title": "Connect Sber GigaChat AI",
+        "description": "Use a Cloud.ru key (Realtime TTS, GigaChat 3, GigaASR), a Sber Studio key (GigaChat 2/3, GigaChat-Audio STT, Vision, Kandinsky 3.1), or both together.",
         "data": {
           "name": "Name",
-          "cloud_ru_api_key": "1. Cloud.ru Foundation Models API Key (SaluteSpeech TTS + GigaChat 3 / GigaASR)",
-          "auth_key": "2. Sber Studio GigaChat Authorization Key (recommended: LLM, Audio STT, Vision, Kandinsky 3.1)",
+          "cloud_ru_api_key": "Cloud.ru API Key (Key Secret)",
+          "auth_key": "Sber Studio Authorization Key (Base64)",
           "scope": "Sber Studio GigaChat Scope",
-          "speech_auth_key": "3. Legacy Sber Studio SaluteSpeech Key (leave empty when using Cloud.ru)",
-          "speech_scope": "Sber Studio SaluteSpeech Scope",
-          "verify_ssl": "Verify SSL certificate for Sber Studio (Russian Trusted Root CA)"
+          "speech_auth_key": "Legacy SaluteSpeech Key (optional)",
+          "speech_scope": "Legacy SaluteSpeech Scope",
+          "verify_ssl": "Verify Sber Studio SSL certificate"
+        },
+        "data_description": {
+          "cloud_ru_api_key": "Enables Cloud.ru Foundation Models and Realtime SaluteSpeech TTS.",
+          "auth_key": "Enables Sber Studio GigaChat models, GigaChat-Audio STT, Camera Vision, and Kandinsky 3.1.",
+          "speech_auth_key": "Leave empty unless you own an archived SaluteSpeech project.",
+          "verify_ssl": "Keep off unless Russian Trusted Root CA certificates are installed in your container."
         }
       },
       "reconfigure": {
-        "title": "Reconfigure Sber GigaChat AI Keys",
-        "description": "We recommend providing both Key 1 (Cloud.ru) and Key 2 (Sber Studio). Leave Key 3 empty unless you have a legacy Sber Studio SaluteSpeech key.",
+        "title": "Update Sber GigaChat AI Keys",
+        "description": "Update your Cloud.ru and Sber Studio credentials.",
         "data": {
-          "cloud_ru_api_key": "1. Cloud.ru Foundation Models API Key (SaluteSpeech TTS + GigaChat 3 / GigaASR)",
-          "auth_key": "2. Sber Studio GigaChat Authorization Key (recommended: LLM, Audio STT, Vision, Kandinsky 3.1)",
+          "cloud_ru_api_key": "Cloud.ru API Key (Key Secret)",
+          "auth_key": "Sber Studio Authorization Key (Base64)",
           "scope": "Sber Studio GigaChat Scope",
-          "speech_auth_key": "3. Legacy Sber Studio SaluteSpeech Key (leave empty when using Cloud.ru)",
-          "speech_scope": "Sber Studio SaluteSpeech Scope",
-          "verify_ssl": "Verify SSL certificate for Sber Studio (Russian Trusted Root CA)"
+          "speech_auth_key": "Legacy SaluteSpeech Key (optional)",
+          "speech_scope": "Legacy SaluteSpeech Scope",
+          "verify_ssl": "Verify Sber Studio SSL certificate"
+        },
+        "data_description": {
+          "cloud_ru_api_key": "Enables Cloud.ru Foundation Models and Realtime SaluteSpeech TTS.",
+          "auth_key": "Enables Sber Studio GigaChat models, GigaChat-Audio STT, Camera Vision, and Kandinsky 3.1.",
+          "speech_auth_key": "Leave empty unless you own an archived SaluteSpeech project.",
+          "verify_ssl": "Keep off unless Russian Trusted Root CA certificates are installed."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Re-authenticate Sber GigaChat AI",
+        "description": "Enter valid Cloud.ru or Sber Studio credentials.",
+        "data": {
+          "cloud_ru_api_key": "Cloud.ru API Key (Key Secret)",
+          "auth_key": "Sber Studio Authorization Key (Base64)",
+          "scope": "Sber Studio GigaChat Scope"
+        },
+        "data_description": {
+          "cloud_ru_api_key": "Service account Key Secret from your Cloud.ru console.",
+          "auth_key": "Base64 Authorization Key from your Sber Studio console."
         }
       }
     }
@@ -38,11 +66,11 @@
   "config_subentries": {
     "conversation": {
       "abort": {
-        "entry_not_loaded": "Cannot configure while entry is not loaded."
+        "entry_not_loaded": "Cannot configure while integration is not loaded."
       },
       "entry_type": "Conversation agent",
       "initiate_flow": {
-        "reconfigure": "Reconfigure conversation agent",
+        "reconfigure": "Configure conversation agent",
         "user": "Add conversation agent"
       },
       "step": {
@@ -52,27 +80,27 @@
             "prompt": "Instructions",
             "llm_hass_api": "AI tools",
             "recommended": "Recommended model settings",
-            "auto_fallback": "Automatic fallback between models",
+            "auto_fallback": "Automatic model fallback",
             "chat_model": "Model",
             "temperature": "Temperature",
-            "max_tokens": "Maximum tokens to return in response"
+            "max_tokens": "Maximum response tokens"
           },
           "data_description": {
-            "prompt": "Instruct how the LLM should respond. This can be a template.",
-            "llm_hass_api": "**Device control** only gives access to entities that you expose to voice assistants. **Home Assistant** has access to everything and only works for admins, not voice assistant devices.",
-            "auto_fallback": "Allow automatic switching to a fallback model if the selected model runs out of quota or returns an error. Disabled by default."
+            "prompt": "System instructions for the assistant (supports Home Assistant templates).",
+            "llm_hass_api": "**Device control** works everywhere, including ESPHome/Wyoming voice satellites. Admin-only tools (**Home Assistant**, **HA-MCP**) run in browser/app chats and are automatically skipped on voice satellites.",
+            "auto_fallback": "Switch to a backup model if the primary model runs out of quota or fails."
           }
         }
       }
     },
     "stt": {
       "abort": {
-        "entry_not_loaded": "Cannot configure while entry is not loaded."
+        "entry_not_loaded": "Cannot configure while integration is not loaded."
       },
       "entry_type": "Speech-to-text",
       "initiate_flow": {
-        "reconfigure": "Reconfigure speech-to-text service",
-        "user": "Add speech-to-text service"
+        "reconfigure": "Configure speech-to-text",
+        "user": "Add speech-to-text"
       },
       "step": {
         "set_options": {
@@ -80,24 +108,27 @@
             "name": "Name",
             "stt_model": "Recognition model",
             "stt_language": "Default language"
+          },
+          "data_description": {
+            "stt_model": "Choose `GigaChat-Audio` to recognize voice directly via your Sber Studio key without Cloud.ru STT."
           }
         }
       }
     },
     "tts": {
       "abort": {
-        "entry_not_loaded": "Cannot configure while entry is not loaded."
+        "entry_not_loaded": "Cannot configure while integration is not loaded."
       },
       "entry_type": "Text-to-speech",
       "initiate_flow": {
-        "reconfigure": "Reconfigure text-to-speech service",
-        "user": "Add text-to-speech service"
+        "reconfigure": "Configure text-to-speech",
+        "user": "Add text-to-speech"
       },
       "step": {
         "set_options": {
           "data": {
             "name": "Name",
-            "tts_model": "Synthesis model",
+            "tts_model": "Synthesis engine",
             "tts_voice": "Default voice"
           }
         }
@@ -105,11 +136,11 @@
     },
     "ai_task_data": {
       "abort": {
-        "entry_not_loaded": "Cannot configure while entry is not loaded."
+        "entry_not_loaded": "Cannot configure while integration is not loaded."
       },
       "entry_type": "AI task (text, data & Vision)",
       "initiate_flow": {
-        "reconfigure": "Reconfigure AI task",
+        "reconfigure": "Configure AI task",
         "user": "Add AI task (text, data & Vision)"
       },
       "step": {
@@ -117,24 +148,24 @@
           "data": {
             "name": "Name",
             "recommended": "Recommended model settings",
-            "auto_fallback": "Automatic fallback between models",
-            "chat_model": "Text/Vision Model",
+            "auto_fallback": "Automatic model fallback",
+            "chat_model": "Text / Vision model",
             "temperature": "Temperature",
-            "max_tokens": "Maximum tokens to return in response"
+            "max_tokens": "Maximum response tokens"
           },
           "data_description": {
-            "auto_fallback": "Allow automatic switching to a fallback model if the selected model runs out of quota or returns an error. Disabled by default."
+            "auto_fallback": "Switch to a backup model if the selected model runs out of quota or fails."
           }
         }
       }
     },
     "ai_task_image": {
       "abort": {
-        "entry_not_loaded": "Cannot configure while entry is not loaded."
+        "entry_not_loaded": "Cannot configure while integration is not loaded."
       },
       "entry_type": "AI task (image generation)",
       "initiate_flow": {
-        "reconfigure": "Reconfigure image generation task",
+        "reconfigure": "Configure image generation",
         "user": "Add AI task (image generation)"
       },
       "step": {
@@ -142,14 +173,87 @@
           "data": {
             "name": "Name",
             "recommended": "Recommended model settings",
-            "auto_fallback": "Automatic fallback between models",
-            "image_model": "Image Generation Model (Kandinsky via GigaChat)"
+            "auto_fallback": "Automatic model fallback",
+            "image_model": "Image model (Kandinsky 3.1)"
           },
           "data_description": {
-            "auto_fallback": "Allow automatic switching to a fallback model if the selected model runs out of quota or returns an error. Disabled by default."
+            "auto_fallback": "Switch to a backup GigaChat model if the primary one is unavailable."
+          }
+        }
+      }
+    },
+    "ai_task_evaluate": {
+      "abort": {
+        "entry_not_loaded": "Cannot configure while integration is not loaded."
+      },
+      "entry_type": "AI task evaluation",
+      "initiate_flow": {
+        "reconfigure": "Configure AI task evaluation",
+        "user": "Add AI task evaluation"
+      },
+      "step": {
+        "set_options": {
+          "data": {
+            "name": "Name",
+            "recommended": "Recommended model settings",
+            "auto_fallback": "Automatic model fallback",
+            "chat_model": "Evaluation model",
+            "temperature": "Temperature",
+            "max_tokens": "Maximum response tokens"
+          },
+          "data_description": {
+            "chat_model": "Used for `ai_task.evaluate` (Decisions). Camera snapshots automatically use a Vision-capable model.",
+            "temperature": "Default `0.0` for consistent decisions."
           }
         }
       }
     }
+  },
+  "entity": {
+    "sensor": {
+      "tokens_used": {
+        "name": "Tokens used"
+      },
+      "images_generated": {
+        "name": "Images generated"
+      },
+      "characters_synthesized": {
+        "name": "Characters synthesized"
+      },
+      "requests_recognized": {
+        "name": "Requests recognized"
+      },
+      "estimated_cost": {
+        "name": "Estimated cost"
+      }
+    }
+  },
+  "exceptions": {
+    "api_error": {
+      "message": "API error: {details}"
+    },
+    "connection_error": {
+      "message": "Connection failed: {details}"
+    },
+    "empty_response": {
+      "message": "Received an empty response from Sber GigaChat AI"
+    },
+    "invalid_json_response": {
+      "message": "Failed to parse structured JSON response"
+    },
+    "invalid_evaluation_response": {
+      "message": "Failed to evaluate AI task: {details}"
+    },
+    "image_generation_error": {
+      "message": "Image generation failed: {details}"
+    },
+    "unsupported_attachment_type": {
+      "message": "Only image attachments are supported (received {mime_type})"
+    },
+    "insufficient_balance": {
+      "message": "Insufficient Cloud.ru balance (402). Top up your Cloud.ru account or add a Sber Studio Authorization Key."
+    }
   }
 }
+
+

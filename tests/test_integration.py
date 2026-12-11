@@ -1,0 +1,504 @@
+"""Standalone validation and logic tests for Sber GigaChat AI (runs without full HA core installed)."""
+
+from __future__ import annotations
+
+import ast
+import importlib.util
+import json
+from pathlib import Path
+import struct
+import sys
+import types
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+COMP_DIR = ROOT / "custom_components" / "gigachat_generative_ai_conversation"
+
+
+def _flatten_keys(obj: dict, prefix: str = "") -> set[str]:
+    keys: set[str] = set()
+    for k, v in obj.items():
+        full = f"{prefix}.{k}" if prefix else str(k)
+        if isinstance(v, dict):
+            keys.update(_flatten_keys(v, full))
+        else:
+            keys.add(full)
+    return keys
+
+
+class TestRepositoryStandards(unittest.TestCase):
+    """Verify manifests, translations parity, icons, PNG privacy, and AST cleanliness."""
+
+    def test_manifest_and_hacs_json(self) -> None:
+        manifest = json.loads((COMP_DIR / "manifest.json").read_text(encoding="utf-8"))
+        keys = list(manifest.keys())
+        self.assertEqual(keys[:2], ["domain", "name"])
+        self.assertEqual(keys[2:], sorted(keys[2:]), "manifest.json keys after domain/name must be sorted")
+        self.assertEqual(manifest["domain"], "gigachat_generative_ai_conversation")
+        self.assertEqual(
+            manifest["categories"],
+            ["ai_voice.ai_models", "ai_voice.speech", "ai_voice.voice_assistants"],
+        )
+        self.assertEqual(manifest["connectivity"], ["cloud"])
+        self.assertNotIn("ffmpeg", manifest.get("after_dependencies", []))
+        self.assertNotIn("quality_scale", manifest)
+
+        hacs = json.loads((ROOT / "hacs.json").read_text(encoding="utf-8"))
+        self.assertTrue(hacs["zip_release"])
+        self.assertEqual(hacs["filename"], "gigachat_generative_ai_conversation.zip")
+        self.assertEqual(hacs["homeassistant"], "2025.8.0")
+        self.assertNotIn("country", hacs)
+
+    def test_translations_100_percent_parity(self) -> None:
+        import re
+
+        key_re = re.compile(r"^[a-z0-9]+(?:[-_][a-z0-9]+)*$")
+        strings = json.loads((COMP_DIR / "strings.json").read_text(encoding="utf-8"))
+        en = json.loads((COMP_DIR / "translations" / "en.json").read_text(encoding="utf-8"))
+        ru = json.loads((COMP_DIR / "translations" / "ru.json").read_text(encoding="utf-8"))
+
+        s_keys = _flatten_keys(strings)
+        en_keys = _flatten_keys(en)
+        ru_keys = _flatten_keys(ru)
+
+        self.assertEqual(s_keys, en_keys, f"strings vs en mismatch: {s_keys ^ en_keys}")
+        self.assertEqual(s_keys, ru_keys, f"strings vs ru mismatch: {s_keys ^ ru_keys}")
+        self.assertGreater(len(s_keys), 100)
+        for full_k in s_keys:
+            for part in full_k.split("."):
+                self.assertRegex(part, key_re, f"Invalid hassfest translation key segment '{part}' in '{full_k}'")
+
+        def _check_no_angle_brackets(obj: object, path: str = "") -> None:
+            if isinstance(obj, dict):
+                for k, v in obj.items():
+                    _check_no_angle_brackets(v, f"{path}.{k}" if path else str(k))
+            elif isinstance(obj, str):
+                self.assertIsNone(
+                    re.search(r"<[a-zA-Z_/][^>]*>", obj),
+                    f"HTML-like angle brackets found at '{path}': {obj}",
+                )
+                self.assertIsNone(
+                    re.search(r"https?://", obj, flags=re.IGNORECASE),
+                    f"Direct URL found in translation at '{path}': {obj}",
+                )
+
+        for label, doc in (("strings", strings), ("en", en), ("ru", ru)):
+            _check_no_angle_brackets(doc, label)
+
+    def test_brand_icons_and_icons_json(self) -> None:
+        self.assertFalse((COMP_DIR / "icon.png").exists(), "Duplicate icon.png in component root")
+        self.assertFalse((COMP_DIR / "icon@2x.png").exists(), "Duplicate icon@2x.png in component root")
+        brand_dir = COMP_DIR / "brand"
+        for name, lo, hi in (
+            ("icon.png", 128, 256),
+            ("icon@2x.png", 256, 512),
+            ("logo.png", 128, 256),
+            ("logo@2x.png", 256, 512),
+        ):
+            p = brand_dir / name
+            self.assertTrue(p.exists(), f"Missing {p}")
+            raw = p.read_bytes()
+            w, h = struct.unpack(">II", raw[16:24])
+            shortest = min(w, h)
+            self.assertTrue(lo <= shortest <= hi, f"{name} shortest side {shortest} not in [{lo}, {hi}]")
+        self.assertNotEqual((brand_dir / "icon.png").read_bytes(), (brand_dir / "icon@2x.png").read_bytes())
+        self.assertNotEqual((brand_dir / "logo.png").read_bytes(), (brand_dir / "logo@2x.png").read_bytes())
+        icons = json.loads((COMP_DIR / "icons.json").read_text(encoding="utf-8"))
+        self.assertIn("tokens_used", icons["entity"]["sensor"])
+        self.assertNotIn("rag_queries", icons["entity"]["sensor"])
+
+    def test_no_png_exif_or_text_metadata(self) -> None:
+        for png_path in list((ROOT / "images").glob("*.png")) + list(COMP_DIR.rglob("*.png")):
+            raw = png_path.read_bytes()
+            self.assertEqual(raw[:8], b"\x89PNG\r\n\x1a\n")
+            pos = 8
+            forbidden: list[str] = []
+            while pos + 8 <= len(raw):
+                length, ctype = struct.unpack(">I4s", raw[pos : pos + 8])
+                ct = ctype.decode("latin1")
+                if ct in ("eXIf", "tEXt", "iTXt", "zTXt"):
+                    forbidden.append(ct)
+                pos += 12 + length
+            self.assertEqual(forbidden, [], f"{png_path} contains metadata chunks: {forbidden}")
+
+    def test_ast_no_if_true_no_assert_no_subprocess_no_hass_data(self) -> None:
+        for py_path in sorted(COMP_DIR.glob("*.py")):
+            src = py_path.read_text(encoding="utf-8")
+            tree = ast.parse(src, filename=str(py_path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.If) and isinstance(node.test, ast.Constant) and node.test.value is True:
+                    self.fail(f"Found 'if True:' in {py_path.name}:{node.lineno}")
+                if isinstance(node, ast.Assert):
+                    self.fail(f"Found 'assert' in {py_path.name}:{node.lineno}")
+            self.assertNotIn("subprocess", src, f"Found subprocess in {py_path.name}")
+            self.assertNotIn("hass.data", src, f"Found legacy hass.data in {py_path.name}")
+
+
+def _install_ha_stubs_if_needed() -> None:
+    if importlib.util.find_spec("homeassistant") is not None:
+        return
+
+    def _mk(name: str, **attrs: object) -> types.ModuleType:
+        m = types.ModuleType(name)
+        for k, v in attrs.items():
+            setattr(m, k, v)
+        sys.modules[name] = m
+        return m
+
+    class HomeAssistantError(Exception):
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            super().__init__(*args)
+            self.kwargs = kwargs
+
+    _mk("homeassistant")
+    _mk(
+        "homeassistant.const",
+        CONF_LLM_HASS_API="llm_hass_api",
+        CONF_PROMPT="prompt",
+        CONF_NAME="name",
+        MATCH_ALL="*",
+        Platform=types.SimpleNamespace(
+            CONVERSATION="conversation", STT="stt", TTS="tts", AI_TASK="ai_task", SENSOR="sensor"
+        ),
+        EntityCategory=types.SimpleNamespace(DIAGNOSTIC="diagnostic"),
+    )
+    _mk("homeassistant.core", HomeAssistant=object, callback=lambda f: f)
+    _mk("homeassistant.exceptions", HomeAssistantError=HomeAssistantError)
+    _mk("homeassistant.config_entries", ConfigEntry=object, ConfigSubentry=object)
+    ha_llm = _mk(
+        "homeassistant.helpers.llm",
+        LLM_API_ASSIST="assist",
+        selector_serializer=lambda x: x,
+        Tool=type("Tool", (), {}),
+        API=type("API", (), {"__init__": lambda self, **kw: self.__dict__.update(kw)}),
+        APIInstance=lambda **kw: types.SimpleNamespace(**kw),
+        LLMContext=type("LLMContext", (), {}),
+        ToolInput=lambda **kw: types.SimpleNamespace(**kw),
+        async_get_apis=lambda hass: getattr(hass, "_apis", []),
+        async_register_api=lambda hass, api: (lambda: None),
+    )
+    ha_cv = _mk(
+        "homeassistant.helpers.config_validation",
+        string=str,
+        config_entry_only_config_schema=lambda d: {},
+    )
+    ha_dr = _mk(
+        "homeassistant.helpers.device_registry",
+        DeviceEntryType=types.SimpleNamespace(SERVICE="service"),
+        DeviceInfo=lambda **kw: kw,
+    )
+    ha_er = _mk("homeassistant.helpers.entity_registry")
+    _mk(
+        "homeassistant.helpers",
+        llm=ha_llm,
+        config_validation=ha_cv,
+        device_registry=ha_dr,
+        entity_registry=ha_er,
+    )
+    _mk("homeassistant.helpers.aiohttp_client", async_get_clientsession=lambda *a, **k: None)
+    _mk(
+        "homeassistant.helpers.dispatcher",
+        async_dispatcher_send=lambda *a, **k: None,
+        async_dispatcher_connect=lambda *a, **k: (lambda: None),
+    )
+    _mk("homeassistant.helpers.entity", Entity=type("Entity", (), {}))
+    _mk("homeassistant.helpers.entity_platform", AddConfigEntryEntitiesCallback=object)
+    _mk("homeassistant.helpers.json", json_dumps=json.dumps)
+    _mk("homeassistant.util")
+    _mk("homeassistant.util.json", json_loads=json.loads)
+
+    ha_conv = _mk(
+        "homeassistant.components.conversation",
+        ConversationEntity=type("ConversationEntity", (), {}),
+        AbstractConversationAgent=type("AbstractConversationAgent", (), {}),
+        ConversationEntityFeature=types.SimpleNamespace(CONTROL=1),
+        ConverseError=Exception,
+        Content=type("Content", (), {}),
+        SystemContent=type("SystemContent", (), {}),
+        UserContent=type("UserContent", (), {}),
+        AssistantContent=type("AssistantContent", (), {}),
+        ToolResultContent=type("ToolResultContent", (), {}),
+        ChatLog=type("ChatLog", (), {}),
+        ConversationInput=type("ConversationInput", (), {}),
+        ConversationResult=type("ConversationResult", (), {}),
+    )
+    ha_ai = _mk(
+        "homeassistant.components.ai_task",
+        AITaskEntity=type("AITaskEntity", (), {}),
+        AITaskEntityFeature=types.SimpleNamespace(
+            GENERATE_DATA=1, GENERATE_IMAGE=2, SUPPORT_ATTACHMENTS=4, EVALUATE=8
+        ),
+        EvaluationTask=type("EvaluationTask", (), {}),
+        GenDataTask=type("GenDataTask", (), {}),
+        GenDataTaskResult=type("GenDataTaskResult", (), {}),
+        GenImageTask=type("GenImageTask", (), {}),
+        GenImageTaskResult=type("GenImageTaskResult", (), {}),
+        EvaluationTaskResult=lambda **kw: kw,
+    )
+    stub_ns = types.SimpleNamespace(
+        WAV="wav", OGG="ogg", PCM="pcm", OPUS="opus", BITRATE_16=16,
+        SAMPLERATE_8000=8000, SAMPLERATE_16000=16000, SAMPLERATE_48000=48000,
+        CHANNEL_MONO=1, ERROR="error", SUCCESS="success",
+    )
+    _mk(
+        "homeassistant.components.stt",
+        AudioBitRates=stub_ns, AudioChannels=stub_ns, AudioCodecs=stub_ns,
+        AudioFormats=stub_ns, AudioSampleRates=stub_ns, SpeechMetadata=stub_ns,
+        SpeechResult=stub_ns, SpeechResultState=stub_ns,
+        SpeechToTextEntity=type("SpeechToTextEntity", (), {}),
+    )
+    _mk(
+        "homeassistant.components.tts",
+        ATTR_VOICE="voice",
+        TextToSpeechEntity=type("TextToSpeechEntity", (), {}),
+        TtsAudioType=tuple,
+        Voice=lambda vid, vname: types.SimpleNamespace(voice_id=vid, name=vname),
+    )
+    _mk("homeassistant.components", conversation=ha_conv, ai_task=ha_ai)
+
+    if importlib.util.find_spec("aiohttp") is None:
+        _mk("aiohttp", ClientError=Exception)
+    if importlib.util.find_spec("voluptuous") is None:
+        _mk("voluptuous", Schema=lambda x: x, Required=lambda k, **kw: k, Optional=lambda k, **kw: k)
+
+
+_install_ha_stubs_if_needed()
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from custom_components.gigachat_generative_ai_conversation.const import (  # noqa: E402
+    get_recommended_model,
+)
+from custom_components.gigachat_generative_ai_conversation.conversation import (  # noqa: E402
+    GigaChatConversationEntity,
+)
+from custom_components.gigachat_generative_ai_conversation.helpers import (  # noqa: E402
+    build_evaluation_json_schema,
+    build_sber_eval_messages,
+    clean_auth_key,
+    extract_evaluation_observation,
+    normalize_gigachat_json_schema,
+    normalize_image_bytes,
+    parse_and_validate_evaluation_answers,
+)
+from custom_components.gigachat_generative_ai_conversation.stt import (  # noqa: E402
+    _ensure_wav_header,
+)
+from custom_components.gigachat_generative_ai_conversation.tts import (  # noqa: E402
+    SaluteSpeechTTSEntity,
+)
+
+
+class TestCoreLogic(unittest.TestCase):
+    """Test helper logic, evaluation parser, schema normalization, and 4K image downscaling."""
+
+    def test_clean_auth_key(self) -> None:
+        self.assertEqual(clean_auth_key("  Bearer abc123  "), "abc123")
+        self.assertEqual(clean_auth_key("Basic xyz=="), "xyz==")
+        self.assertEqual(
+            get_recommended_model({"auth_key": "sber_key"}, "ai_task_evaluate"),
+            "GigaChat-2-Max",
+        )
+        self.assertEqual(
+            get_recommended_model({"cloud_ru_api_key": "cloud_key"}, "ai_task_evaluate"),
+            "Qwen/Qwen3.6-35B-A3B",
+        )
+
+    def test_normalize_4k_image_downscale(self) -> None:
+        from io import BytesIO
+
+        if importlib.util.find_spec("PIL") is not None:
+            from PIL import Image
+
+            buf = BytesIO()
+            Image.new("RGB", (3840, 2160), color=(30, 80, 140)).save(buf, format="JPEG", quality=95)
+            out_bytes, mime, fname = normalize_image_bytes(
+                buf.getvalue(), "image/jpeg", "camera_4k.jpg"
+            )
+            self.assertEqual(mime, "image/jpeg")
+            self.assertEqual(fname, "camera_4k.jpg")
+            with Image.open(BytesIO(out_bytes)) as resized:
+                self.assertLessEqual(max(resized.size), 1920)
+        else:
+            calls: list[tuple[int, int]] = []
+
+            class _FakeImg:
+                size = (3840, 2160)
+
+                def __enter__(self) -> _FakeImg:
+                    return self
+
+                def __exit__(self, *args: object) -> None:
+                    return None
+
+                def convert(self, mode: str) -> _FakeImg:
+                    return self
+
+                def thumbnail(self, dim: tuple[int, int], resample: object) -> None:
+                    calls.append(dim)
+
+                def save(self, out: BytesIO, **kwargs: object) -> None:
+                    out.write(b"\xff\xd8\xff\xe0resized_jpeg")
+
+            fake_pil = types.ModuleType("PIL")
+            fake_img_mod = types.ModuleType("PIL.Image")
+            fake_img_mod.open = lambda _: _FakeImg()  # type: ignore[attr-defined]
+            fake_img_mod.Resampling = types.SimpleNamespace(LANCZOS=1)  # type: ignore[attr-defined]
+            fake_pil.Image = fake_img_mod  # type: ignore[attr-defined]
+            sys.modules["PIL"] = fake_pil
+            sys.modules["PIL.Image"] = fake_img_mod
+            try:
+                out_bytes, mime, fname = normalize_image_bytes(
+                    b"\xff\xd8\xff\xe0raw4k", "image/jpeg", "camera_4k.jpg"
+                )
+            finally:
+                sys.modules.pop("PIL.Image", None)
+                sys.modules.pop("PIL", None)
+            self.assertEqual(calls, [(1920, 1920)])
+            self.assertEqual(mime, "image/jpeg")
+            self.assertEqual(fname, "camera_4k.jpg")
+            self.assertTrue(out_bytes.startswith(b"\xff\xd8\xff"))
+
+    def test_normalize_gigachat_json_schema(self) -> None:
+        raw = {
+            "anyOf": [{"type": "null"}, {"type": "array", "items": {"type": "string"}}],
+            "additionalProperties": False,
+        }
+        norm = normalize_gigachat_json_schema(raw)
+        self.assertEqual(norm["type"], "array")
+        self.assertEqual(norm["items"], {"type": "string"})
+        self.assertNotIn("additionalProperties", norm)
+
+    def test_evaluation_answers_parser_includes_computed_score(self) -> None:
+        questions = {
+            "q_door": {"type": "noul", "instructions": "Is the door open?"},
+            "q_mode": {
+                "type": "choice",
+                "instructions": "Weather?",
+                "criteria": {"rain": "Raining", "clear": "Clear sky"},
+            },
+            "q_risk": {
+                "type": "score",
+                "instructions": "Risk?",
+                "criteria": ["low", "medium", "high"],
+            },
+        }
+        schema = build_evaluation_json_schema(questions)
+        self.assertIn("observation", schema["properties"])
+        raw_reply = """<think>Checking frame...</think>
+```json
+{
+  "observation": "Clear sky, door closed.",
+  "answers": {
+    "q_door": {"noul": 0.05},
+    "q_mode": {"choice": "clear", "probabilities": {"rain": 0.1, "clear": 0.9}},
+    "q_risk": {"probabilities": [0.8, 0.15, 0.05]}
+  }
+}
+```"""
+        parsed = parse_and_validate_evaluation_answers(raw_reply, questions)
+        door = parsed["q_door"]
+        mode = parsed["q_mode"]
+        risk = parsed["q_risk"]
+        door_val = door["noul"] if isinstance(door, dict) else door.noul
+        mode_choice = mode["choice"] if isinstance(mode, dict) else mode.choice
+        mode_probs = mode["probabilities"] if isinstance(mode, dict) else mode.probabilities
+        risk_score = risk["score"] if isinstance(risk, dict) else risk.score
+        risk_probs = risk["probabilities"] if isinstance(risk, dict) else risk.probabilities
+        self.assertAlmostEqual(door_val, 0.05)
+        self.assertEqual(mode_choice, "clear")
+        self.assertAlmostEqual(sum(mode_probs.values()), 1.0)
+        self.assertEqual(len(risk_probs), 3)
+        self.assertAlmostEqual(risk_score, 0.25)
+        self.assertEqual(
+            extract_evaluation_observation(raw_reply),
+            "Clear sky, door closed.",
+        )
+
+    def test_sber_eval_messages_folds_prompt_into_user_for_vision(self) -> None:
+        with_img = build_sber_eval_messages("SYS_RULES", "USER_Q", ["file-uuid-1"])
+        self.assertEqual(len(with_img), 1)
+        self.assertEqual(with_img[0]["role"], "user")
+        self.assertEqual(with_img[0]["attachments"], ["file-uuid-1"])
+        self.assertIn("SYS_RULES", with_img[0]["content"])
+        self.assertIn("USER_Q", with_img[0]["content"])
+
+        no_img = build_sber_eval_messages("SYS_RULES", "USER_Q", [])
+        self.assertEqual(len(no_img), 2)
+        self.assertEqual([m["role"] for m in no_img], ["system", "user"])
+
+    def test_wav_header_wrapping(self) -> None:
+        pcm = b"\x00\x01" * 160
+        wav = _ensure_wav_header(pcm, 16000)
+        self.assertTrue(wav.startswith(b"RIFF"))
+        self.assertEqual(len(wav), 44 + len(pcm))
+        self.assertEqual(_ensure_wav_header(wav, 16000), wav)
+
+    def test_tts_entity_sets_explicit_engine_name(self) -> None:
+        sub = types.SimpleNamespace(
+            subentry_id="sub_tts_1",
+            subentry_type="tts",
+            title="SaluteSpeech TTS",
+            data={},
+        )
+        entry = types.SimpleNamespace(
+            data={"cloud_ru_api_key": "test_cloud_key"},
+            subentries={"sub_tts_1": sub},
+            runtime_data=types.SimpleNamespace(tokens={}, sber_balance={}),
+        )
+        tts_entity = SaluteSpeechTTSEntity(entry, sub)
+        self.assertFalse(tts_entity._attr_has_entity_name)
+        self.assertEqual(tts_entity._attr_name, "SaluteSpeech TTS")
+
+
+class TestVoiceSatelliteAdminFilter(unittest.IsolatedAsyncioTestCase):
+    """Verify admin-only LLM APIs (`homeassistant`, `ha_mcp_tools`) are skipped on voice satellites."""
+
+    def _make_agent(self, is_admin_user: bool) -> tuple[GigaChatConversationEntity, object]:
+        sub = types.SimpleNamespace(
+            subentry_id="sub_conv_1",
+            subentry_type="conversation",
+            title="GigaChat Conversation",
+            data={"llm_hass_api": ["assist", "homeassistant", "plex_smart"]},
+        )
+        entry = types.SimpleNamespace(
+            data={"auth_key": "dGVzdF9jbGllbnRfaWRfMTIzNDU6dGVzdF9zZWNyZXRfMTIzNDU="},
+            subentries={"sub_conv_1": sub},
+            runtime_data=types.SimpleNamespace(tokens={}, sber_balance={}, iam_tokens={}),
+        )
+        agent = GigaChatConversationEntity(entry, sub)
+
+        async def _get_user(uid: str) -> object:
+            return types.SimpleNamespace(is_admin=is_admin_user)
+
+        hass = types.SimpleNamespace(
+            _apis=[
+                types.SimpleNamespace(id="assist", requires_admin=False),
+                types.SimpleNamespace(id="homeassistant", requires_admin=True),
+                types.SimpleNamespace(id="plex_smart", requires_admin=False),
+            ],
+            auth=types.SimpleNamespace(async_get_user=_get_user),
+        )
+        agent.hass = hass
+        return agent, hass
+
+    async def test_satellite_without_user_id_drops_homeassistant_admin_api(self) -> None:
+        agent, _ = self._make_agent(is_admin_user=False)
+        satellite_ctx = types.SimpleNamespace(context=types.SimpleNamespace(user_id=None))
+        filtered = await agent._async_filter_llm_apis_for_context(
+            ["assist", "homeassistant", "plex_smart"], satellite_ctx
+        )
+        self.assertEqual(filtered, ["assist", "plex_smart"])
+
+    async def test_browser_admin_keeps_all_selected_apis(self) -> None:
+        agent, _ = self._make_agent(is_admin_user=True)
+        admin_ctx = types.SimpleNamespace(context=types.SimpleNamespace(user_id="admin_1"))
+        filtered = await agent._async_filter_llm_apis_for_context(
+            ["assist", "homeassistant", "plex_smart"], admin_ctx
+        )
+        self.assertEqual(filtered, ["assist", "homeassistant", "plex_smart"])
+
+
+if __name__ == "__main__":
+    unittest.main()
+

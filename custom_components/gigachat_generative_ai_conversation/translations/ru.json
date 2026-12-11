@@ -1,36 +1,64 @@
 {
   "config": {
     "abort": {
-      "already_configured": "Служба уже настроена",
-      "reconfigure_successful": "Настройки ключей успешно обновлены"
+      "already_configured": "Интеграция уже добавлена",
+      "reauth_successful": "Ключи доступа успешно обновлены",
+      "reconfigure_successful": "Настройки успешно сохранены"
     },
     "error": {
-      "missing_credentials": "Укажите API-ключ Cloud.ru или Ключ авторизации Sber Studio (или оба)."
+      "cannot_connect": "Не удалось подключиться к API Sber GigaChat / Cloud.ru",
+      "invalid_auth": "Неверный ключ доступа или неподходящий тип тарифа (Scope)",
+      "missing_credentials": "Укажите ключ Cloud.ru, ключ Sber Studio или оба сразу."
     },
     "step": {
       "user": {
-        "title": "Подключение Sber GigaChat AI (Cloud.ru + Sber Studio)",
-        "description": "Для работы всех 5 служб рекомендуется заполнить Поле 1 (Cloud.ru — синтез речи SaluteSpeech TTS и модели GigaChat 3 / GigaASR) и Поле 2 (Sber Studio — диалоги LLM, распознавание речи Audio STT, анализ камер Vision и генерация картинок Kandinsky 3.1). Поле 3 оставьте пустым, если у вас нет старого архивного ключа SaluteSpeech.",
+        "title": "Подключение Sber GigaChat AI",
+        "description": "Можно указать ключ Cloud.ru (озвучка SaluteSpeech TTS, GigaChat 3, GigaASR), ключ Sber Studio (GigaChat 2/3, GigaChat-Audio STT, анализ камер и Kandinsky 3.1) или оба сразу.",
         "data": {
           "name": "Название",
-          "cloud_ru_api_key": "1. API-ключ Cloud.ru Foundation Models (SaluteSpeech TTS + GigaChat 3 / GigaASR)",
-          "auth_key": "2. Ключ авторизации GigaChat в Sber Studio (рекомендуется: LLM, Audio STT, Vision, Kandinsky 3.1)",
-          "scope": "Версия API GigaChat в Sber Studio (Scope)",
-          "speech_auth_key": "3. Архивный ключ SaluteSpeech в Sber Studio (оставьте пустым при использовании Cloud.ru)",
-          "speech_scope": "Версия API SaluteSpeech в Sber Studio (Scope)",
-          "verify_ssl": "Проверять SSL-сертификат НУЦ Минцифры (для Sber Studio)"
+          "cloud_ru_api_key": "API-ключ Cloud.ru (Key Secret)",
+          "auth_key": "Ключ авторизации Sber Studio (Base64)",
+          "scope": "Тариф API в Sber Studio (Scope)",
+          "speech_auth_key": "Архивный ключ SaluteSpeech (необязательно)",
+          "speech_scope": "Тариф архивного SaluteSpeech (Scope)",
+          "verify_ssl": "Проверять SSL-сертификат НУЦ Минцифры"
+        },
+        "data_description": {
+          "cloud_ru_api_key": "Открывает модели Cloud.ru Foundation Models и живую озвучку SaluteSpeech TTS.",
+          "auth_key": "Открывает модели Sber Studio, распознавание речи GigaChat-Audio STT, осмотр камер и генерацию картинок Kandinsky 3.1.",
+          "speech_auth_key": "Оставьте пустым, если у вас нет старого отдельного проекта SaluteSpeech.",
+          "verify_ssl": "Оставьте выключенным, если в контейнер Home Assistant не установлены сертификаты Минцифры."
         }
       },
       "reconfigure": {
         "title": "Обновление ключей Sber GigaChat AI",
-        "description": "Рекомендуется указать Поле 1 (Cloud.ru) и Поле 2 (Sber Studio) одновременно. Поле 3 оставьте пустым, если у вас нет старого отдельного ключа SaluteSpeech.",
+        "description": "Обновите ключи доступа Cloud.ru и Sber Studio.",
         "data": {
-          "cloud_ru_api_key": "1. API-ключ Cloud.ru Foundation Models (SaluteSpeech TTS + GigaChat 3 / GigaASR)",
-          "auth_key": "2. Ключ авторизации GigaChat в Sber Studio (рекомендуется: LLM, Audio STT, Vision, Kandinsky 3.1)",
-          "scope": "Версия API GigaChat в Sber Studio (Scope)",
-          "speech_auth_key": "3. Архивный ключ SaluteSpeech в Sber Studio (оставьте пустым при использовании Cloud.ru)",
-          "speech_scope": "Версия API SaluteSpeech в Sber Studio (Scope)",
-          "verify_ssl": "Проверять SSL-сертификат НУЦ Минцифры (для Sber Studio)"
+          "cloud_ru_api_key": "API-ключ Cloud.ru (Key Secret)",
+          "auth_key": "Ключ авторизации Sber Studio (Base64)",
+          "scope": "Тариф API в Sber Studio (Scope)",
+          "speech_auth_key": "Архивный ключ SaluteSpeech (необязательно)",
+          "speech_scope": "Тариф архивного SaluteSpeech (Scope)",
+          "verify_ssl": "Проверять SSL-сертификат НУЦ Минцифры"
+        },
+        "data_description": {
+          "cloud_ru_api_key": "Открывает модели Cloud.ru Foundation Models и живую озвучку SaluteSpeech TTS.",
+          "auth_key": "Открывает модели Sber Studio, GigaChat-Audio STT, осмотр камер и Kandinsky 3.1.",
+          "speech_auth_key": "Оставьте пустым, если у вас нет старого проекта SaluteSpeech.",
+          "verify_ssl": "Оставьте выключенным, если в систему не установлены сертификаты Минцифры."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Повторная авторизация Sber GigaChat AI",
+        "description": "Введите действующие ключи Cloud.ru или Sber Studio.",
+        "data": {
+          "cloud_ru_api_key": "API-ключ Cloud.ru (Key Secret)",
+          "auth_key": "Ключ авторизации Sber Studio (Base64)",
+          "scope": "Тариф API в Sber Studio (Scope)"
+        },
+        "data_description": {
+          "cloud_ru_api_key": "Key Secret сервисного аккаунта из личного кабинета Cloud.ru.",
+          "auth_key": "Строка Authorization Key (Base64) из личного кабинета Sber Studio."
         }
       }
     }
@@ -38,41 +66,41 @@
   "config_subentries": {
     "conversation": {
       "abort": {
-        "entry_not_loaded": "Невозможно настроить, пока интеграция не загружена."
+        "entry_not_loaded": "Нельзя менять настройки, пока интеграция не загружена."
       },
-      "entry_type": "Диалоговая система",
+      "entry_type": "Диалоговый агент",
       "initiate_flow": {
-        "reconfigure": "Настроить диалоговую систему",
-        "user": "Добавить диалоговую систему"
+        "reconfigure": "Настроить диалогового агента",
+        "user": "Добавить диалогового агента"
       },
       "step": {
         "set_options": {
           "data": {
             "name": "Название",
             "prompt": "Инструкции (системный промпт)",
-            "llm_hass_api": "AI tools",
+            "llm_hass_api": "Инструменты ИИ",
             "recommended": "Рекомендуемые настройки модели",
-            "auto_fallback": "Автоматическое переключение между моделями",
-            "chat_model": "Модель GigaChat",
+            "auto_fallback": "Автопереключение на резервную модель",
+            "chat_model": "Модель",
             "temperature": "Температура",
-            "max_tokens": "Максимальное количество токенов в ответе"
+            "max_tokens": "Максимум токенов в ответе"
           },
           "data_description": {
-            "prompt": "Укажите, как должна отвечать LLM. Это может быть шаблон.",
-            "llm_hass_api": "**Управление устройством** предоставляет доступ только к объектам, которые вы открываете для голосовых помощников. **Home Assistant** имеет доступ ко всему и работает только для администраторов, но не для устройств голосовых помощников.",
-            "auto_fallback": "Разрешить автоматический переход на резервную модель при исчерпании бесплатных лимитов или ошибке выбранной модели. По умолчанию выключено."
+            "prompt": "Как должен отвечать помощник (поддерживаются шаблоны Home Assistant).",
+            "llm_hass_api": "**Управление устройствами** работает везде, включая голосовые колонки и экраны ESPHome/Wyoming. Админские инструменты (**Home Assistant**, **HA-MCP**) работают в чате у администратора, а на голосовых спутниках автоматически пропускаются.",
+            "auto_fallback": "Переключаться на доступную модель при исчерпании лимита или сбое выбранной."
           }
         }
       }
     },
     "stt": {
       "abort": {
-        "entry_not_loaded": "Невозможно настроить, пока интеграция не загружена."
+        "entry_not_loaded": "Нельзя менять настройки, пока интеграция не загружена."
       },
-      "entry_type": "Распознавание речи (SaluteSpeech)",
+      "entry_type": "Распознавание речи (STT)",
       "initiate_flow": {
-        "reconfigure": "Настроить службу распознавания речи",
-        "user": "Добавить службу распознавания речи"
+        "reconfigure": "Настроить распознавание речи",
+        "user": "Добавить распознавание речи"
       },
       "step": {
         "set_options": {
@@ -80,24 +108,27 @@
             "name": "Название",
             "stt_model": "Модель распознавания",
             "stt_language": "Язык по умолчанию"
+          },
+          "data_description": {
+            "stt_model": "Выберите `GigaChat-Audio`, чтобы распознавать голос напрямую по ключу Sber Studio без обращения к Cloud.ru STT."
           }
         }
       }
     },
     "tts": {
       "abort": {
-        "entry_not_loaded": "Невозможно настроить, пока интеграция не загружена."
+        "entry_not_loaded": "Нельзя менять настройки, пока интеграция не загружена."
       },
-      "entry_type": "Преобразование текста в речь (SaluteSpeech)",
+      "entry_type": "Синтез речи (TTS)",
       "initiate_flow": {
-        "reconfigure": "Настроить службу синтеза речи",
-        "user": "Добавить службу синтеза речи"
+        "reconfigure": "Настроить синтез речи",
+        "user": "Добавить синтез речи"
       },
       "step": {
         "set_options": {
           "data": {
             "name": "Название",
-            "tts_model": "Модель синтеза речи",
+            "tts_model": "Движок синтеза",
             "tts_voice": "Голос по умолчанию"
           }
         }
@@ -105,51 +136,124 @@
     },
     "ai_task_data": {
       "abort": {
-        "entry_not_loaded": "Невозможно настроить, пока интеграция не загружена."
+        "entry_not_loaded": "Нельзя менять настройки, пока интеграция не загружена."
       },
-      "entry_type": "Задача ИИ (текст, данные и Vision)",
+      "entry_type": "Задача ИИ (текст, данные и камеры)",
       "initiate_flow": {
-        "reconfigure": "Настроить задачу ИИ (текст, данные и Vision)",
-        "user": "Добавить задачу ИИ (текст, данные и Vision)"
+        "reconfigure": "Настроить задачу ИИ",
+        "user": "Добавить задачу ИИ (текст, данные и камеры)"
       },
       "step": {
         "set_options": {
           "data": {
             "name": "Название",
             "recommended": "Рекомендуемые настройки модели",
-            "auto_fallback": "Автоматическое переключение между моделями",
-            "chat_model": "Модель для текста и анализа камер (GigaChat)",
+            "auto_fallback": "Автопереключение на резервную модель",
+            "chat_model": "Модель для текста и камер",
             "temperature": "Температура",
-            "max_tokens": "Максимальное количество токенов в ответе"
+            "max_tokens": "Максимум токенов в ответе"
           },
           "data_description": {
-            "auto_fallback": "Разрешить автоматический переход на резервную модель при исчерпании бесплатных лимитов или ошибке выбранной модели. По умолчанию выключено."
+            "auto_fallback": "Переключаться на доступную модель при исчерпании лимита или сбое выбранной."
           }
         }
       }
     },
     "ai_task_image": {
       "abort": {
-        "entry_not_loaded": "Невозможно настроить, пока интеграция не загружена."
+        "entry_not_loaded": "Нельзя менять настройки, пока интеграция не загружена."
       },
-      "entry_type": "Задача ИИ (генерация изображений)",
+      "entry_type": "Задача ИИ (генерация картинок)",
       "initiate_flow": {
-        "reconfigure": "Настроить задачу генерации изображений",
-        "user": "Добавить задачу ИИ (генерация изображений)"
+        "reconfigure": "Настроить генерацию картинок",
+        "user": "Добавить генерацию картинок"
       },
       "step": {
         "set_options": {
           "data": {
             "name": "Название",
             "recommended": "Рекомендуемые настройки модели",
-            "auto_fallback": "Автоматическое переключение между моделями",
-            "image_model": "Модель генерации изображений (Kandinsky через GigaChat)"
+            "auto_fallback": "Автопереключение на резервную модель",
+            "image_model": "Модель генерации (Kandinsky 3.1)"
           },
           "data_description": {
-            "auto_fallback": "Разрешить автоматический переход на резервную модель при исчерпании бесплатных лимитов или ошибке выбранной модели. По умолчанию выключено."
+            "auto_fallback": "Переключаться на резервную модель GigaChat, если основная недоступна."
+          }
+        }
+      }
+    },
+    "ai_task_evaluate": {
+      "abort": {
+        "entry_not_loaded": "Нельзя менять настройки, пока интеграция не загружена."
+      },
+      "entry_type": "Задача оценки ИИ (Решения)",
+      "initiate_flow": {
+        "reconfigure": "Настроить задачу оценки ИИ",
+        "user": "Добавить задачу оценки ИИ"
+      },
+      "step": {
+        "set_options": {
+          "data": {
+            "name": "Название",
+            "recommended": "Рекомендуемые настройки модели",
+            "auto_fallback": "Автопереключение на резервную модель",
+            "chat_model": "Модель оценки",
+            "temperature": "Температура",
+            "max_tokens": "Максимум токенов в ответе"
+          },
+          "data_description": {
+            "chat_model": "Используется в `ai_task.evaluate` и поле «Решения». Для снимков с камер автоматически выбирается Vision-модель.",
+            "temperature": "По умолчанию `0.0` для предсказуемых оценок."
           }
         }
       }
     }
+  },
+  "entity": {
+    "sensor": {
+      "tokens_used": {
+        "name": "Потрачено токенов"
+      },
+      "images_generated": {
+        "name": "Сгенерировано картинок"
+      },
+      "characters_synthesized": {
+        "name": "Озвучено символов"
+      },
+      "requests_recognized": {
+        "name": "Распознано запросов"
+      },
+      "estimated_cost": {
+        "name": "Расчётные затраты"
+      }
+    }
+  },
+  "exceptions": {
+    "api_error": {
+      "message": "Ошибка API: {details}"
+    },
+    "connection_error": {
+      "message": "Ошибка соединения: {details}"
+    },
+    "empty_response": {
+      "message": "Получен пустой ответ от Sber GigaChat AI"
+    },
+    "invalid_json_response": {
+      "message": "Не удалось разобрать JSON-ответ модели"
+    },
+    "invalid_evaluation_response": {
+      "message": "Ошибка оценки задачи ИИ: {details}"
+    },
+    "image_generation_error": {
+      "message": "Ошибка генерации картинки: {details}"
+    },
+    "unsupported_attachment_type": {
+      "message": "Поддерживаются только изображения (получено {mime_type})"
+    },
+    "insufficient_balance": {
+      "message": "Недостаточно средств на балансе Cloud.ru (402). Пополните счёт Cloud.ru или добавьте ключ авторизации Sber Studio."
+    }
   }
 }
+
+

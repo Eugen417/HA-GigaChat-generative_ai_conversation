@@ -1,11 +1,16 @@
 """Config flow for Sber GigaChat AI integration."""
 
+from __future__ import annotations
+
+import asyncio
 from collections.abc import Mapping
 from typing import Any, override
+import uuid
 
 import aiohttp
 import voluptuous as vol
 
+from homeassistant.components import ai_task
 from homeassistant.config_entries import (
     ConfigEntry,
     ConfigEntryState,
@@ -53,6 +58,7 @@ from .const import (
     CONF_TTS_MODEL,
     CONF_TTS_VOICE,
     CONF_VERIFY_SSL,
+    DEFAULT_AI_TASK_EVALUATE_NAME,
     DEFAULT_AI_TASK_IMAGE_NAME,
     DEFAULT_AI_TASK_NAME,
     DEFAULT_CHAT_MODEL,
@@ -63,33 +69,145 @@ from .const import (
     DEFAULT_SCOPE,
     DEFAULT_SPEECH_SCOPE,
     DEFAULT_STT_LANGUAGE,
-    DEFAULT_STT_MODEL,
     DEFAULT_STT_NAME,
     DEFAULT_TITLE,
-    DEFAULT_TTS_MODEL,
     DEFAULT_TTS_NAME,
-    DEFAULT_TTS_VOICE,
     DEFAULT_VERIFY_SSL,
     DOMAIN,
-    GIGACHAT_SCOPE_LABELS,
     GIGACHAT_SCOPES,
     IMAGE_MODEL_LABELS,
     IMAGE_MODELS,
+    OAUTH_URL,
     RECOMMENDED_AI_TASK_IMAGE_OPTIONS,
     RECOMMENDED_AI_TASK_OPTIONS,
     RECOMMENDED_CONVERSATION_OPTIONS,
+    RECOMMENDED_EVALUATE_MAX_TOKENS,
+    RECOMMENDED_EVALUATE_OPTIONS,
+    RECOMMENDED_EVALUATE_TEMPERATURE,
     RECOMMENDED_MAX_TOKENS,
     RECOMMENDED_STT_OPTIONS,
     RECOMMENDED_TEMPERATURE,
     RECOMMENDED_TTS_OPTIONS,
-    SALUTE_SPEECH_SCOPE_LABELS,
     SALUTE_SPEECH_SCOPES,
     STT_LANGUAGES,
     STT_MODELS,
-    TTS_MODEL_LABELS,
+    SUBENTRY_TYPE_AI_TASK_DATA,
+    SUBENTRY_TYPE_AI_TASK_EVALUATE,
+    SUBENTRY_TYPE_AI_TASK_IMAGE,
+    SUBENTRY_TYPE_CONVERSATION,
+    SUBENTRY_TYPE_STT,
+    SUBENTRY_TYPE_TTS,
     TTS_MODELS,
     get_recommended_model,
 )
+from .helpers import clean_auth_key
+
+_SUPPORTS_EVALUATE = bool(
+    getattr(ai_task.AITaskEntityFeature, "EVALUATE", 0)
+) and hasattr(ai_task, "EvaluationTaskResult")
+
+
+async def _async_validate_credentials(
+    hass: HomeAssistant, user_input: Mapping[str, Any]
+) -> str | None:
+    """Validate Cloud.ru and/or Sber Studio keys before saving ConfigEntry."""
+    cloud_key = clean_auth_key(str(user_input.get(CONF_CLOUD_RU_API_KEY, "")))
+    sber_key = clean_auth_key(str(user_input.get(CONF_AUTH_KEY, "")))
+    if not cloud_key and not sber_key:
+        return "missing_credentials"
+
+    verify_ssl = bool(user_input.get(CONF_VERIFY_SSL, DEFAULT_VERIFY_SSL))
+    scope = str(user_input.get(CONF_SCOPE, DEFAULT_SCOPE))
+
+    if cloud_key:
+        try:
+            session = async_get_clientsession(hass)
+            async with session.get(
+                f"{CLOUD_RU_BASE_URL}/models",
+                headers={
+                    "Authorization": f"Bearer {cloud_key}",
+                    "Accept": "application/json",
+                },
+                timeout=aiohttp.ClientTimeout(total=12),
+            ) as resp:
+                if resp.status in (401, 403):
+                    return "invalid_auth"
+        except (aiohttp.ClientError, asyncio.TimeoutError):
+            if not sber_key:
+                return "cannot_connect"
+
+    if sber_key:
+        try:
+            session = async_get_clientsession(hass, verify_ssl=verify_ssl)
+            async with session.post(
+                OAUTH_URL,
+                headers={
+                    "Content-Type": "application/x-www-form-urlencoded",
+                    "Accept": "application/json",
+                    "RqUID": str(uuid.uuid4()),
+                    "Authorization": f"Basic {sber_key}",
+                },
+                data={"scope": scope},
+                ssl=verify_ssl,
+                timeout=aiohttp.ClientTimeout(total=15),
+            ) as resp:
+                if resp.status in (400, 401, 403):
+                    return "invalid_auth"
+                if resp.status != 200:
+                    return "cannot_connect"
+        except (aiohttp.ClientError, asyncio.TimeoutError):
+            return "cannot_connect"
+
+    return None
+
+
+def _build_main_credentials_schema(
+    cur: Mapping[str, Any], *, include_name: bool
+) -> vol.Schema:
+    """Build schema for user / reconfigure credential steps."""
+    fields: dict[Any, Any] = {}
+    if include_name:
+        fields[vol.Required("name", default=DEFAULT_TITLE)] = TextSelector()
+
+    fields.update(
+        {
+            vol.Optional(
+                CONF_CLOUD_RU_API_KEY,
+                default=cur.get(CONF_CLOUD_RU_API_KEY, ""),
+            ): TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD)),
+            vol.Optional(
+                CONF_AUTH_KEY,
+                default=cur.get(CONF_AUTH_KEY, ""),
+            ): TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD)),
+            vol.Optional(
+                CONF_SCOPE,
+                default=cur.get(CONF_SCOPE, DEFAULT_SCOPE),
+            ): SelectSelector(
+                SelectSelectorConfig(
+                    options=[SelectOptionDict(label=s, value=s) for s in GIGACHAT_SCOPES],
+                    mode=SelectSelectorMode.DROPDOWN,
+                )
+            ),
+            vol.Optional(
+                CONF_SPEECH_AUTH_KEY,
+                default=cur.get(CONF_SPEECH_AUTH_KEY, ""),
+            ): TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD)),
+            vol.Optional(
+                CONF_SPEECH_SCOPE,
+                default=cur.get(CONF_SPEECH_SCOPE, DEFAULT_SPEECH_SCOPE),
+            ): SelectSelector(
+                SelectSelectorConfig(
+                    options=[SelectOptionDict(label=s, value=s) for s in SALUTE_SPEECH_SCOPES],
+                    mode=SelectSelectorMode.DROPDOWN,
+                )
+            ),
+            vol.Optional(
+                CONF_VERIFY_SSL,
+                default=cur.get(CONF_VERIFY_SSL, DEFAULT_VERIFY_SSL),
+            ): BooleanSelector(),
+        }
+    )
+    return vol.Schema(fields)
 
 
 class GigaChatAIConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -100,53 +218,72 @@ class GigaChatAIConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Handle the initial step."""
+        """Handle the initial setup step."""
         errors: dict[str, str] = {}
         if user_input is not None:
-            has_cloud_ru = bool(str(user_input.get(CONF_CLOUD_RU_API_KEY, "")).strip())
-            has_sber_studio = bool(str(user_input.get(CONF_AUTH_KEY, "")).strip())
-            if not has_cloud_ru and not has_sber_studio:
-                errors["base"] = "missing_credentials"
+            err = await _async_validate_credentials(self.hass, user_input)
+            if err:
+                errors["base"] = err
             else:
+                cloud_key = clean_auth_key(str(user_input.get(CONF_CLOUD_RU_API_KEY, "")))
+                sber_key = clean_auth_key(str(user_input.get(CONF_AUTH_KEY, "")))
+                uid_seed = (cloud_key or sber_key)[:16]
+                await self.async_set_unique_id(f"{DOMAIN}_{uid_seed}")
+                self._abort_if_unique_id_configured()
+
                 name = user_input.pop("name", DEFAULT_TITLE)
+                has_cloud_ru = bool(cloud_key)
+                has_sber_studio = bool(sber_key)
+
                 default_conv = RECOMMENDED_CONVERSATION_OPTIONS.copy()
                 default_task = RECOMMENDED_AI_TASK_OPTIONS.copy()
+                default_eval = RECOMMENDED_EVALUATE_OPTIONS.copy()
                 if not has_cloud_ru and has_sber_studio:
                     default_conv[CONF_CHAT_MODEL] = DEFAULT_SBER_STUDIO_CHAT_MODEL
                     default_task[CONF_CHAT_MODEL] = DEFAULT_SBER_STUDIO_CHAT_MODEL
+                    default_eval[CONF_CHAT_MODEL] = DEFAULT_SBER_STUDIO_CHAT_MODEL
 
                 subentries: list[dict[str, Any]] = [
                     {
-                        "subentry_type": "conversation",
+                        "subentry_type": SUBENTRY_TYPE_CONVERSATION,
                         "data": default_conv,
                         "title": DEFAULT_CONVERSATION_NAME,
                         "unique_id": None,
                     },
                     {
-                        "subentry_type": "ai_task_data",
+                        "subentry_type": SUBENTRY_TYPE_AI_TASK_DATA,
                         "data": default_task,
                         "title": DEFAULT_AI_TASK_NAME,
                         "unique_id": None,
                     },
                     {
-                        "subentry_type": "ai_task_image",
-                        "data": RECOMMENDED_AI_TASK_IMAGE_OPTIONS,
+                        "subentry_type": SUBENTRY_TYPE_AI_TASK_IMAGE,
+                        "data": RECOMMENDED_AI_TASK_IMAGE_OPTIONS.copy(),
                         "title": DEFAULT_AI_TASK_IMAGE_NAME,
                         "unique_id": None,
                     },
                 ]
+                if _SUPPORTS_EVALUATE:
+                    subentries.append(
+                        {
+                            "subentry_type": SUBENTRY_TYPE_AI_TASK_EVALUATE,
+                            "data": default_eval,
+                            "title": DEFAULT_AI_TASK_EVALUATE_NAME,
+                            "unique_id": None,
+                        }
+                    )
                 if has_cloud_ru or str(user_input.get(CONF_SPEECH_AUTH_KEY, "")).strip():
                     subentries.extend(
                         [
                             {
-                                "subentry_type": "tts",
-                                "data": RECOMMENDED_TTS_OPTIONS,
+                                "subentry_type": SUBENTRY_TYPE_TTS,
+                                "data": RECOMMENDED_TTS_OPTIONS.copy(),
                                 "title": DEFAULT_TTS_NAME,
                                 "unique_id": None,
                             },
                             {
-                                "subentry_type": "stt",
-                                "data": RECOMMENDED_STT_OPTIONS,
+                                "subentry_type": SUBENTRY_TYPE_STT,
+                                "data": RECOMMENDED_STT_OPTIONS.copy(),
                                 "title": DEFAULT_STT_NAME,
                                 "unique_id": None,
                             },
@@ -158,48 +295,11 @@ class GigaChatAIConfigFlow(ConfigFlow, domain=DOMAIN):
                     subentries=subentries,
                 )
 
-        scope_choices = [
-            SelectOptionDict(label=GIGACHAT_SCOPE_LABELS.get(s, s), value=s)
-            for s in GIGACHAT_SCOPES
-        ]
-        speech_scope_choices = [
-            SelectOptionDict(label=SALUTE_SPEECH_SCOPE_LABELS.get(s, s), value=s)
-            for s in SALUTE_SPEECH_SCOPES
-        ]
-
         return self.async_show_form(
             step_id="user",
             errors=errors,
-            data_schema=vol.Schema(
-                {
-                    vol.Required("name", default=DEFAULT_TITLE): TextSelector(),
-                    vol.Optional(CONF_CLOUD_RU_API_KEY, default=""): TextSelector(
-                        TextSelectorConfig(type=TextSelectorType.PASSWORD)
-                    ),
-                    vol.Optional(CONF_AUTH_KEY, default=""): TextSelector(
-                        TextSelectorConfig(type=TextSelectorType.PASSWORD)
-                    ),
-                    vol.Optional(CONF_SCOPE, default=DEFAULT_SCOPE): SelectSelector(
-                        SelectSelectorConfig(
-                            options=scope_choices,
-                            mode=SelectSelectorMode.DROPDOWN,
-                        )
-                    ),
-                    vol.Optional(CONF_SPEECH_AUTH_KEY, default=""): TextSelector(
-                        TextSelectorConfig(type=TextSelectorType.PASSWORD)
-                    ),
-                    vol.Optional(
-                        CONF_SPEECH_SCOPE, default=DEFAULT_SPEECH_SCOPE
-                    ): SelectSelector(
-                        SelectSelectorConfig(
-                            options=speech_scope_choices,
-                            mode=SelectSelectorMode.DROPDOWN,
-                        )
-                    ),
-                    vol.Optional(
-                        CONF_VERIFY_SSL, default=DEFAULT_VERIFY_SSL
-                    ): BooleanSelector(),
-                }
+            data_schema=_build_main_credentials_schema(
+                user_input or {}, include_name=True
             ),
         )
 
@@ -210,28 +310,49 @@ class GigaChatAIConfigFlow(ConfigFlow, domain=DOMAIN):
         entry = self._get_reconfigure_entry()
         errors: dict[str, str] = {}
         if user_input is not None:
-            has_cloud_ru = bool(str(user_input.get(CONF_CLOUD_RU_API_KEY, "")).strip())
-            has_sber_studio = bool(str(user_input.get(CONF_AUTH_KEY, "")).strip())
-            if not has_cloud_ru and not has_sber_studio:
-                errors["base"] = "missing_credentials"
+            err = await _async_validate_credentials(self.hass, user_input)
+            if err:
+                errors["base"] = err
             else:
                 return self.async_update_reload_and_abort(
                     entry,
                     data_updates=user_input,
                 )
 
-        scope_choices = [
-            SelectOptionDict(label=GIGACHAT_SCOPE_LABELS.get(s, s), value=s)
-            for s in GIGACHAT_SCOPES
-        ]
-        speech_scope_choices = [
-            SelectOptionDict(label=SALUTE_SPEECH_SCOPE_LABELS.get(s, s), value=s)
-            for s in SALUTE_SPEECH_SCOPES
-        ]
-        cur = entry.data
-
         return self.async_show_form(
             step_id="reconfigure",
+            errors=errors,
+            data_schema=_build_main_credentials_schema(
+                user_input or entry.data, include_name=False
+            ),
+        )
+
+    async def async_step_reauth(
+        self, entry_data: Mapping[str, Any]
+    ) -> ConfigFlowResult:
+        """Handle initiation of re-authentication."""
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Confirm updated credentials during re-authentication."""
+        entry = self._get_reauth_entry()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            merged = {**entry.data, **user_input}
+            err = await _async_validate_credentials(self.hass, merged)
+            if err:
+                errors["base"] = err
+            else:
+                return self.async_update_reload_and_abort(
+                    entry,
+                    data_updates=merged,
+                )
+
+        cur = user_input or entry.data
+        return self.async_show_form(
+            step_id="reauth_confirm",
             errors=errors,
             data_schema=vol.Schema(
                 {
@@ -248,27 +369,13 @@ class GigaChatAIConfigFlow(ConfigFlow, domain=DOMAIN):
                         default=cur.get(CONF_SCOPE, DEFAULT_SCOPE),
                     ): SelectSelector(
                         SelectSelectorConfig(
-                            options=scope_choices,
+                            options=[
+                                SelectOptionDict(label=s, value=s)
+                                for s in GIGACHAT_SCOPES
+                            ],
                             mode=SelectSelectorMode.DROPDOWN,
                         )
                     ),
-                    vol.Optional(
-                        CONF_SPEECH_AUTH_KEY,
-                        default=cur.get(CONF_SPEECH_AUTH_KEY, ""),
-                    ): TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD)),
-                    vol.Optional(
-                        CONF_SPEECH_SCOPE,
-                        default=cur.get(CONF_SPEECH_SCOPE, DEFAULT_SPEECH_SCOPE),
-                    ): SelectSelector(
-                        SelectSelectorConfig(
-                            options=speech_scope_choices,
-                            mode=SelectSelectorMode.DROPDOWN,
-                        )
-                    ),
-                    vol.Optional(
-                        CONF_VERIFY_SSL,
-                        default=cur.get(CONF_VERIFY_SSL, DEFAULT_VERIFY_SSL),
-                    ): BooleanSelector(),
                 }
             ),
         )
@@ -280,19 +387,22 @@ class GigaChatAIConfigFlow(ConfigFlow, domain=DOMAIN):
         cls, config_entry: ConfigEntry
     ) -> dict[str, type[ConfigSubentryFlow]]:
         """Return subentries supported by this integration."""
-        return {
-            "conversation": GigaChatAISubentryFlowHandler,
-            "stt": GigaChatAISubentryFlowHandler,
-            "tts": GigaChatAISubentryFlowHandler,
-            "ai_task_data": GigaChatAISubentryFlowHandler,
-            "ai_task_image": GigaChatAISubentryFlowHandler,
+        types: dict[str, type[ConfigSubentryFlow]] = {
+            SUBENTRY_TYPE_CONVERSATION: GigaChatAISubentryFlowHandler,
+            SUBENTRY_TYPE_STT: GigaChatAISubentryFlowHandler,
+            SUBENTRY_TYPE_TTS: GigaChatAISubentryFlowHandler,
+            SUBENTRY_TYPE_AI_TASK_DATA: GigaChatAISubentryFlowHandler,
+            SUBENTRY_TYPE_AI_TASK_IMAGE: GigaChatAISubentryFlowHandler,
         }
+        if _SUPPORTS_EVALUATE:
+            types[SUBENTRY_TYPE_AI_TASK_EVALUATE] = GigaChatAISubentryFlowHandler
+        return types
 
 
 async def _async_fetch_cloud_ru_models(
     hass: HomeAssistant, api_key: str
 ) -> list[dict[str, Any]]:
-    """Fetch live model list from Cloud.ru GET /v1/models (listModels)."""
+    """Fetch live model list from Cloud.ru GET /v1/models."""
     headers: dict[str, str] = {"Accept": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
@@ -324,6 +434,20 @@ class GigaChatAISubentryFlowHandler(ConfigSubentryFlow):
         """Return if this is a new subentry."""
         return self.source == "user"
 
+    def _default_options_for_type(self) -> dict[str, Any]:
+        """Return default subentry options for the current subentry type."""
+        if self._subentry_type == SUBENTRY_TYPE_TTS:
+            return RECOMMENDED_TTS_OPTIONS.copy()
+        if self._subentry_type == SUBENTRY_TYPE_STT:
+            return RECOMMENDED_STT_OPTIONS.copy()
+        if self._subentry_type == SUBENTRY_TYPE_AI_TASK_DATA:
+            return RECOMMENDED_AI_TASK_OPTIONS.copy()
+        if self._subentry_type == SUBENTRY_TYPE_AI_TASK_IMAGE:
+            return RECOMMENDED_AI_TASK_IMAGE_OPTIONS.copy()
+        if self._subentry_type == SUBENTRY_TYPE_AI_TASK_EVALUATE:
+            return RECOMMENDED_EVALUATE_OPTIONS.copy()
+        return RECOMMENDED_CONVERSATION_OPTIONS.copy()
+
     async def async_step_set_options(
         self, user_input: dict[str, Any] | None = None
     ) -> SubentryFlowResult:
@@ -338,26 +462,16 @@ class GigaChatAISubentryFlowHandler(ConfigSubentryFlow):
                 self.hass, cloud_key
             )
 
+        errors: dict[str, str] = {}
         if user_input is None:
             if self._is_new:
-                if self._subentry_type == "tts":
-                    options = RECOMMENDED_TTS_OPTIONS.copy()
-                elif self._subentry_type == "stt":
-                    options = RECOMMENDED_STT_OPTIONS.copy()
-                elif self._subentry_type == "ai_task_data":
-                    options = RECOMMENDED_AI_TASK_OPTIONS.copy()
-                elif self._subentry_type == "ai_task_image":
-                    options = RECOMMENDED_AI_TASK_IMAGE_OPTIONS.copy()
-                else:
-                    options = RECOMMENDED_CONVERSATION_OPTIONS.copy()
+                options = self._default_options_for_type()
             else:
-                options = self._get_reconfigure_subentry().data.copy()
-
+                options = dict(self._get_reconfigure_subentry().data)
             self.last_rendered_recommended = bool(
                 options.get(CONF_RECOMMENDED, True)
             )
         else:
-            # Re-render the form when user unchecks 'Recommended' so custom model fields appear
             if (
                 CONF_RECOMMENDED in user_input
                 and self.last_rendered_recommended
@@ -367,7 +481,7 @@ class GigaChatAISubentryFlowHandler(ConfigSubentryFlow):
                 base_opts = (
                     {}
                     if self._is_new
-                    else self._get_reconfigure_subentry().data.copy()
+                    else dict(self._get_reconfigure_subentry().data)
                 )
                 options = {**base_opts, **user_input}
                 options[CONF_CHAT_MODEL] = get_recommended_model(
@@ -390,12 +504,21 @@ class GigaChatAISubentryFlowHandler(ConfigSubentryFlow):
                 user_input.pop(CONF_LLM_HASS_API, None)
 
             if user_input.get(CONF_RECOMMENDED):
-                rec_model = get_recommended_model(entry_data, self._subentry_type)
-                if self._subentry_type in ("conversation", "ai_task_data"):
+                rec_model = get_recommended_model(
+                    entry_data, self._subentry_type
+                )
+                if self._subentry_type in (
+                    SUBENTRY_TYPE_CONVERSATION,
+                    SUBENTRY_TYPE_AI_TASK_DATA,
+                ):
                     user_input[CONF_CHAT_MODEL] = rec_model
                     user_input[CONF_TEMPERATURE] = RECOMMENDED_TEMPERATURE
                     user_input[CONF_MAX_TOKENS] = RECOMMENDED_MAX_TOKENS
-                elif self._subentry_type == "ai_task_image":
+                elif self._subentry_type == SUBENTRY_TYPE_AI_TASK_EVALUATE:
+                    user_input[CONF_CHAT_MODEL] = rec_model
+                    user_input[CONF_TEMPERATURE] = RECOMMENDED_EVALUATE_TEMPERATURE
+                    user_input[CONF_MAX_TOKENS] = RECOMMENDED_EVALUATE_MAX_TOKENS
+                elif self._subentry_type == SUBENTRY_TYPE_AI_TASK_IMAGE:
                     user_input[CONF_IMAGE_MODEL] = rec_model
 
             if self._is_new:
@@ -405,7 +528,7 @@ class GigaChatAISubentryFlowHandler(ConfigSubentryFlow):
                 )
 
             entry = self._get_entry()
-            return self.async_update_and_abort(
+            return self.async_update_reload_and_abort(
                 entry,
                 self._get_reconfigure_subentry(),
                 data=user_input,
@@ -421,6 +544,7 @@ class GigaChatAISubentryFlowHandler(ConfigSubentryFlow):
         )
         return self.async_show_form(
             step_id="set_options",
+            errors=errors,
             data_schema=vol.Schema(schema),
         )
 
@@ -443,16 +567,14 @@ def _gigachat_config_option_schema(
     has_speech_key = bool(str(edata.get(CONF_SPEECH_AUTH_KEY, "")).strip())
 
     if is_new:
-        if subentry_type == "tts":
-            default_name = DEFAULT_TTS_NAME
-        elif subentry_type == "stt":
-            default_name = DEFAULT_STT_NAME
-        elif subentry_type == "ai_task_data":
-            default_name = DEFAULT_AI_TASK_NAME
-        elif subentry_type == "ai_task_image":
-            default_name = DEFAULT_AI_TASK_IMAGE_NAME
-        else:
-            default_name = DEFAULT_CONVERSATION_NAME
+        default_names = {
+            SUBENTRY_TYPE_TTS: DEFAULT_TTS_NAME,
+            SUBENTRY_TYPE_STT: DEFAULT_STT_NAME,
+            SUBENTRY_TYPE_AI_TASK_DATA: DEFAULT_AI_TASK_NAME,
+            SUBENTRY_TYPE_AI_TASK_IMAGE: DEFAULT_AI_TASK_IMAGE_NAME,
+            SUBENTRY_TYPE_AI_TASK_EVALUATE: DEFAULT_AI_TASK_EVALUATE_NAME,
+        }
+        default_name = default_names.get(subentry_type, DEFAULT_CONVERSATION_NAME)
         schema: dict[Any, Any] = {
             vol.Required(CONF_NAME, default=default_name): str,
         }
@@ -472,12 +594,8 @@ def _gigachat_config_option_schema(
                 "llm",
                 "image+text-to-text",
             ):
-                p_cost = meta.get("prompt_tokens_cost", 0)
-                g_cost = meta.get("generated_tokens_cost", 0)
                 title = meta.get("name") or mid
-                dynamic_labels[mid] = (
-                    f"{title} [Cloud.ru] ({p_cost} / {g_cost} ₽ за 1M)"
-                )
+                dynamic_labels[mid] = f"{title} [Cloud.ru]"
 
     available_chat_models = [
         m
@@ -511,7 +629,7 @@ def _gigachat_config_option_schema(
         for m in IMAGE_MODELS
     ]
 
-    if subentry_type == "conversation":
+    if subentry_type == SUBENTRY_TYPE_CONVERSATION:
         hass_apis = [
             SelectOptionDict(label=api.name, value=api.id)
             for api in llm.async_get_apis(hass)
@@ -565,7 +683,9 @@ def _gigachat_config_option_schema(
                     ),
                     vol.Optional(
                         CONF_TEMPERATURE,
-                        default=options.get(CONF_TEMPERATURE, RECOMMENDED_TEMPERATURE),
+                        default=options.get(
+                            CONF_TEMPERATURE, RECOMMENDED_TEMPERATURE
+                        ),
                     ): NumberSelector(
                         NumberSelectorConfig(
                             min=0.0, max=2.0, step=0.05, mode=NumberSelectorMode.SLIDER
@@ -582,15 +702,14 @@ def _gigachat_config_option_schema(
                 }
             )
 
-    elif subentry_type == "stt":
+    elif subentry_type == SUBENTRY_TYPE_STT:
         available_stt_models = [
             m
             for m in STT_MODELS
             if ("/" in m and has_cloud_ru)
-            or ("/" not in m and has_speech_key)
+            or (m == "GigaChat-Audio" and has_sber_studio)
+            or (m in ("general", "callcenter") and has_speech_key)
         ]
-        if has_sber_studio and "GigaChat-Audio" not in available_stt_models:
-            available_stt_models.append("GigaChat-Audio")
         if not available_stt_models:
             available_stt_models = list(STT_MODELS)
         stt_model_choices = [
@@ -625,7 +744,8 @@ def _gigachat_config_option_schema(
                 ),
             }
         )
-    elif subentry_type == "tts":
+
+    elif subentry_type == SUBENTRY_TYPE_TTS:
         available_tts_models: list[str] = []
         if has_cloud_ru:
             available_tts_models.append("GigaChat/SaluteSpeech")
@@ -634,13 +754,13 @@ def _gigachat_config_option_schema(
         if not available_tts_models:
             available_tts_models = list(TTS_MODELS)
 
-        tts_model_choices = [
-            SelectOptionDict(label=TTS_MODEL_LABELS.get(m, m), value=m)
-            for m in available_tts_models
-        ]
         default_tts = options.get(CONF_TTS_MODEL, available_tts_models[0])
         if default_tts not in available_tts_models:
             default_tts = available_tts_models[0]
+        tts_labels = {
+            "GigaChat/SaluteSpeech": "GigaChat/SaluteSpeech [Cloud.ru, 24 kHz]",
+            "SaluteSpeech": "SaluteSpeech Classic [Sber Studio]",
+        }
         schema.update(
             {
                 vol.Optional(
@@ -648,13 +768,17 @@ def _gigachat_config_option_schema(
                     default=default_tts,
                 ): SelectSelector(
                     SelectSelectorConfig(
-                        options=tts_model_choices,
+                        options=[
+                            SelectOptionDict(label=tts_labels.get(m, m), value=m)
+                            for m in available_tts_models
+                        ],
                         mode=SelectSelectorMode.DROPDOWN,
                     )
                 ),
             }
         )
-    elif subentry_type == "ai_task_data":
+
+    elif subentry_type == SUBENTRY_TYPE_AI_TASK_DATA:
         schema.update(
             {
                 vol.Optional(
@@ -682,7 +806,9 @@ def _gigachat_config_option_schema(
                     ),
                     vol.Optional(
                         CONF_TEMPERATURE,
-                        default=options.get(CONF_TEMPERATURE, RECOMMENDED_TEMPERATURE),
+                        default=options.get(
+                            CONF_TEMPERATURE, RECOMMENDED_TEMPERATURE
+                        ),
                     ): NumberSelector(
                         NumberSelectorConfig(
                             min=0.0, max=2.0, step=0.05, mode=NumberSelectorMode.SLIDER
@@ -698,7 +824,8 @@ def _gigachat_config_option_schema(
                     ),
                 }
             )
-    elif subentry_type == "ai_task_image":
+
+    elif subentry_type == SUBENTRY_TYPE_AI_TASK_IMAGE:
         schema.update(
             {
                 vol.Optional(
@@ -727,7 +854,59 @@ def _gigachat_config_option_schema(
                 }
             )
 
+    elif subentry_type == SUBENTRY_TYPE_AI_TASK_EVALUATE:
+        schema.update(
+            {
+                vol.Optional(
+                    CONF_RECOMMENDED,
+                    default=options.get(CONF_RECOMMENDED, True),
+                ): BooleanSelector(),
+                vol.Optional(
+                    CONF_AUTO_FALLBACK,
+                    default=options.get(CONF_AUTO_FALLBACK, False),
+                ): BooleanSelector(),
+            }
+        )
+        if not options.get(CONF_RECOMMENDED, True):
+            schema.update(
+                {
+                    vol.Optional(
+                        CONF_CHAT_MODEL,
+                        default=options.get(CONF_CHAT_MODEL, DEFAULT_CHAT_MODEL),
+                    ): SelectSelector(
+                        SelectSelectorConfig(
+                            options=chat_model_choices,
+                            mode=SelectSelectorMode.DROPDOWN,
+                            custom_value=True,
+                        )
+                    ),
+                    vol.Optional(
+                        CONF_TEMPERATURE,
+                        default=options.get(
+                            CONF_TEMPERATURE, RECOMMENDED_EVALUATE_TEMPERATURE
+                        ),
+                    ): NumberSelector(
+                        NumberSelectorConfig(
+                            min=0.0, max=2.0, step=0.05, mode=NumberSelectorMode.SLIDER
+                        )
+                    ),
+                    vol.Optional(
+                        CONF_MAX_TOKENS,
+                        default=options.get(
+                            CONF_MAX_TOKENS, RECOMMENDED_EVALUATE_MAX_TOKENS
+                        ),
+                    ): NumberSelector(
+                        NumberSelectorConfig(
+                            min=200, max=8000, step=100, mode=NumberSelectorMode.BOX
+                        )
+                    ),
+                }
+            )
+
     return schema
+
+
+
 
 
 

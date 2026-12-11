@@ -33,6 +33,7 @@ from .const import (
 from .entity import GigaChatBaseLLMEntity
 
 _LOGGER = logging.getLogger(__name__)
+PARALLEL_UPDATES = 0
 
 
 async def async_setup_entry(
@@ -53,9 +54,12 @@ async def async_setup_entry(
 class SaluteSpeechTTSEntity(TextToSpeechEntity, GigaChatBaseLLMEntity):
     """Sber SaluteSpeech text-to-speech entity."""
 
+    _attr_has_entity_name = False
+
     def __init__(self, entry: ConfigEntry, subentry: ConfigSubentry) -> None:
         """Initialize the TTS entity."""
         super().__init__(entry, subentry, DEFAULT_TTS_MODEL)
+        self._attr_name = subentry.title
         self._unsupported_cloud_voices: set[str] = set()
 
     def _active_tts_model(self) -> str:

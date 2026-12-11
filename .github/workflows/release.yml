@@ -25,4 +25,7 @@ jobs:
         with:
           files: gigachat_generative_ai_conversation.zip
           generate_release_notes: true
+          prerelease: false
+          make_latest: true
+
 

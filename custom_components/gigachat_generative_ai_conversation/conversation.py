@@ -1,15 +1,22 @@
 """Conversation support for the Sber GigaChat AI integration."""
 
-from typing import Literal
+from __future__ import annotations
+
+import logging
+from typing import Literal, override
 
 from homeassistant.components import conversation
 from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 from homeassistant.const import CONF_LLM_HASS_API, CONF_PROMPT, MATCH_ALL
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import llm
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .const import DEFAULT_CHAT_MODEL, DOMAIN
+from .const import DEFAULT_CHAT_MODEL, DOMAIN, SUBENTRY_TYPE_CONVERSATION
 from .entity import GigaChatBaseLLMEntity
+
+_LOGGER = logging.getLogger(__name__)
+PARALLEL_UPDATES = 0
 
 
 async def async_setup_entry(
@@ -19,7 +26,7 @@ async def async_setup_entry(
 ) -> None:
     """Set up conversation entities."""
     for subentry in config_entry.subentries.values():
-        if subentry.subentry_type != "conversation":
+        if subentry.subentry_type != SUBENTRY_TYPE_CONVERSATION:
             continue
 
         async_add_entities(
@@ -47,20 +54,87 @@ class GigaChatConversationEntity(
             )
 
     @property
+    @override
     def supported_languages(self) -> list[str] | Literal["*"]:
         """Return a list of supported languages."""
         return MATCH_ALL
 
+    def _is_primary_conversation_subentry(self) -> bool:
+        """Return True if this entity belongs to the first conversation subentry."""
+        first_conv = next(
+            (
+                sub.subentry_id
+                for sub in self.entry.subentries.values()
+                if sub.subentry_type == SUBENTRY_TYPE_CONVERSATION
+            ),
+            None,
+        )
+        return first_conv == self.subentry.subentry_id
+
+    @override
     async def async_added_to_hass(self) -> None:
         """When entity is added to Home Assistant."""
         await super().async_added_to_hass()
-        conversation.async_set_agent(self.hass, self.entry, self)
+        if self._is_primary_conversation_subentry():
+            conversation.async_set_agent(self.hass, self.entry, self)
 
+    @override
     async def async_will_remove_from_hass(self) -> None:
         """When entity will be removed from Home Assistant."""
-        conversation.async_unset_agent(self.hass, self.entry)
+        if self._is_primary_conversation_subentry():
+            conversation.async_unset_agent(self.hass, self.entry)
         await super().async_will_remove_from_hass()
 
+    async def _async_filter_llm_apis_for_context(
+        self,
+        raw_apis: list[str] | str | None,
+        llm_context: llm.LLMContext,
+    ) -> list[str] | None:
+        """Drop admin-only LLM APIs when invoked from a non-admin voice satellite."""
+        api_list: list[str] = []
+        if isinstance(raw_apis, list):
+            api_list = [a for a in raw_apis if a and a != "none"]
+        elif isinstance(raw_apis, str) and raw_apis and raw_apis != "none":
+            api_list = [raw_apis]
+
+        if not api_list:
+            return None
+
+        is_admin = False
+        if (
+            llm_context.context is not None
+            and llm_context.context.user_id is not None
+            and (
+                user := await self.hass.auth.async_get_user(
+                    llm_context.context.user_id
+                )
+            )
+            is not None
+        ):
+            is_admin = bool(user.is_admin)
+
+        if is_admin:
+            return api_list
+
+        registered = {api.id: api for api in llm.async_get_apis(self.hass)}
+        allowed: list[str] = []
+        skipped: list[str] = []
+        for api_id in api_list:
+            api_obj = registered.get(api_id)
+            if api_obj is not None and getattr(api_obj, "requires_admin", False):
+                skipped.append(api_id)
+            else:
+                allowed.append(api_id)
+
+        if skipped:
+            _LOGGER.debug(
+                "Skipping admin-only LLM APIs %s for non-admin voice satellite request",
+                skipped,
+            )
+
+        return allowed or None
+
+    @override
     async def _async_handle_message(
         self,
         user_input: conversation.ConversationInput,
@@ -68,17 +142,15 @@ class GigaChatConversationEntity(
     ) -> conversation.ConversationResult:
         """Call the API."""
         options = self.subentry.data
-        raw_apis = options.get(CONF_LLM_HASS_API)
-        llm_apis: list[str] | str | None = None
-        if isinstance(raw_apis, list):
-            filtered = [a for a in raw_apis if a and a != "none"]
-            llm_apis = filtered or None
-        elif isinstance(raw_apis, str) and raw_apis != "none":
-            llm_apis = raw_apis
+        llm_context = user_input.as_llm_context(DOMAIN)
+        llm_apis = await self._async_filter_llm_apis_for_context(
+            options.get(CONF_LLM_HASS_API),
+            llm_context,
+        )
 
         try:
             await chat_log.async_provide_llm_data(
-                user_input.as_llm_context(DOMAIN),
+                llm_context,
                 llm_apis,
                 options.get(CONF_PROMPT),
                 user_input.extra_system_prompt,
@@ -89,3 +161,4 @@ class GigaChatConversationEntity(
         await self._async_handle_chat_log(chat_log)
 
         return conversation.async_get_result_from_chat_log(user_input, chat_log)
+

@@ -37,6 +37,7 @@ from .entity import GigaChatBaseLLMEntity
 
 _LOGGER = logging.getLogger(__name__)
 _SHORT_LANG_MAP = {"ru": "ru-RU", "en": "en-US", "kk": "kk-KZ"}
+PARALLEL_UPDATES = 0
 
 
 def _ensure_wav_header(pcm_bytes: bytes, sample_rate: int) -> bytes:
@@ -167,6 +168,7 @@ class SaluteSpeechSTTEntity(SpeechToTextEntity, GigaChatBaseLLMEntity):
         if (
             self.cloud_ru_api_key
             and not self._cloud_ru_stt_exhausted
+            and model != "GigaChat-Audio"
             and ("/" in model or not self.has_separate_speech_key)
         ):
             primary_model = model if "/" in model else "GigaChat/GigaASR"
@@ -179,61 +181,62 @@ class SaluteSpeechSTTEntity(SpeechToTextEntity, GigaChatBaseLLMEntity):
             mime = "audio/ogg" if is_ogg else "audio/wav"
             try:
                 session = self._get_http_session(use_sber_ssl=False)
-                if True:
-                    for cloud_model in candidates:
-                        form = aiohttp.FormData()
-                        form.add_field(
-                            "file",
-                            upload_bytes,
-                            filename=f"speech.{ext}",
-                            content_type=mime,
-                        )
-                        form.add_field("model", cloud_model)
-                        form.add_field("language", short_lang)
+                for cloud_model in candidates:
+                    form = aiohttp.FormData()
+                    form.add_field(
+                        "file",
+                        upload_bytes,
+                        filename=f"speech.{ext}",
+                        content_type=mime,
+                    )
+                    form.add_field("model", cloud_model)
+                    form.add_field("language", short_lang)
 
-                        async with session.post(
-                            f"{CLOUD_RU_BASE_URL}/audio/transcriptions",
-                            headers={"Authorization": f"Bearer {self.cloud_ru_api_key}"},
-                            data=form,
-                            timeout=aiohttp.ClientTimeout(total=30),
-                        ) as resp:
-                            if resp.status == 200:
-                                res = await resp.json()
-                                text = str(
-                                    res.get("text") or res.get("result") or ""
-                                ).strip()
-                                if text:
-                                    if self.hass is not None:
-                                        async_dispatcher_send(
-                                            self.hass,
-                                            f"{DOMAIN}_usage_{self.subentry.subentry_id}",
-                                            {
-                                                "requests": 1,
-                                                "cost_rub": 0.05,
-                                                "model": cloud_model,
-                                            },
-                                        )
-                                    return SpeechResult(text, SpeechResultState.SUCCESS)
-                            elif resp.status == 402:
-                                self._cloud_ru_stt_exhausted = True
-                                _LOGGER.info(
-                                    "Cloud.ru STT requires ruble balance (402); "
-                                    "switching to Sber Studio GigaChat Audio STT"
-                                )
-                                break
-                            else:
-                                err_text = await resp.text()
-                                _LOGGER.warning(
-                                    "Cloud.ru STT (%s) returned %s: %s",
-                                    cloud_model,
-                                    resp.status,
-                                    err_text,
-                                )
+                    async with session.post(
+                        f"{CLOUD_RU_BASE_URL}/audio/transcriptions",
+                        headers={"Authorization": f"Bearer {self.cloud_ru_api_key}"},
+                        data=form,
+                        timeout=aiohttp.ClientTimeout(total=30),
+                    ) as resp:
+                        if resp.status == 200:
+                            res = await resp.json()
+                            text = str(
+                                res.get("text") or res.get("result") or ""
+                            ).strip()
+                            if text:
+                                if self.hass is not None:
+                                    async_dispatcher_send(
+                                        self.hass,
+                                        f"{DOMAIN}_usage_{self.subentry.subentry_id}",
+                                        {
+                                            "requests": 1,
+                                            "cost_rub": 0.05,
+                                            "model": cloud_model,
+                                        },
+                                    )
+                                return SpeechResult(text, SpeechResultState.SUCCESS)
+                        elif resp.status == 402:
+                            self._cloud_ru_stt_exhausted = True
+                            _LOGGER.info(
+                                "Cloud.ru STT requires ruble balance (402); "
+                                "switching to Sber Studio GigaChat Audio STT"
+                            )
+                            break
+                        else:
+                            err_text = await resp.text()
+                            _LOGGER.warning(
+                                "Cloud.ru STT (%s) returned %s: %s",
+                                cloud_model,
+                                resp.status,
+                                err_text,
+                            )
             except Exception as err:  # noqa: BLE001
                 _LOGGER.error("Cloud.ru STT exception: %s", err)
 
-        # 2. Sber Studio GigaChat Audio Recognition (/api/v1/files + attachments) using Freemium auth_key
-        if self.auth_key and not self.has_separate_speech_key:
+        # 2. Sber Studio GigaChat Audio Recognition (/api/v1/files + attachments)
+        if self.auth_key and (
+            model == "GigaChat-Audio" or not self.has_separate_speech_key
+        ):
             giga_text = await self._async_sber_studio_gigachat_stt(
                 upload_bytes, is_ogg
             )
@@ -328,113 +331,107 @@ class SaluteSpeechSTTEntity(SpeechToTextEntity, GigaChatBaseLLMEntity):
 
         try:
             session = self._get_http_session(use_sber_ssl=True)
-            if True:
-                form = aiohttp.FormData()
-                form.add_field(
-                    "file",
-                    audio_bytes,
-                    filename=filename,
-                    content_type=mime_type,
-                )
-                form.add_field("purpose", "general")
+            form = aiohttp.FormData()
+            form.add_field(
+                "file",
+                audio_bytes,
+                filename=filename,
+                content_type=mime_type,
+            )
+            form.add_field("purpose", "general")
 
+            async with session.post(
+                f"{GIGACHAT_BASE_URL}/files",
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Accept": "application/json",
+                },
+                data=form,
+                ssl=self.verify_ssl,
+                timeout=aiohttp.ClientTimeout(total=30),
+            ) as upload_resp:
+                if upload_resp.status != 200:
+                    err_text = await upload_resp.text()
+                    _LOGGER.error(
+                        "GigaChat Audio file upload failed (%s): %s",
+                        upload_resp.status,
+                        err_text,
+                    )
+                    return ""
+                upload_json = await upload_resp.json()
+                file_id = str(upload_json.get("id") or "")
+                if not file_id:
+                    return ""
+
+            recognized = ""
+            for candidate in ("GigaChat-2-Pro", "GigaChat-2-Max"):
+                payload = {
+                    "model": candidate,
+                    "messages": [
+                        {
+                            "role": "system",
+                            "content": (
+                                "Ты — система распознавания речи (Speech-to-Text). "
+                                "Дословно расшифруй речь пользователя из прикреплённого аудиофайла на русском языке. "
+                                "Верни ТОЛЬКО распознанную фразу без кавычек, без комментариев и без пояснений. "
+                                "НЕ отвечай на вопрос из аудио, напиши только то, что произнёс человек."
+                            ),
+                        },
+                        {
+                            "role": "user",
+                            "content": "Расшифруй аудиозапись дословно.",
+                            "attachments": [file_id],
+                        },
+                    ],
+                    "temperature": 0.01,
+                    "max_tokens": 256,
+                    "stream": False,
+                }
                 async with session.post(
-                    f"{GIGACHAT_BASE_URL}/files",
+                    f"{GIGACHAT_BASE_URL}/chat/completions",
+                    headers={
+                        "Authorization": f"Bearer {token}",
+                        "Content-Type": "application/json",
+                        "Accept": "application/json",
+                    },
+                    json=payload,
+                    ssl=self.verify_ssl,
+                    timeout=aiohttp.ClientTimeout(total=30),
+                ) as resp:
+                    if resp.status == 200:
+                        res_data = await resp.json()
+                        choices = res_data.get("choices", [])
+                        if choices:
+                            recognized = (
+                                choices[0].get("message", {}).get("content") or ""
+                            ).strip()
+                            break
+                    else:
+                        err_text = await resp.text()
+                        _LOGGER.debug(
+                            "GigaChat Audio STT (%s) returned %s: %s",
+                            candidate,
+                            resp.status,
+                            err_text,
+                        )
+
+            try:
+                async with session.post(
+                    f"{GIGACHAT_BASE_URL}/files/{file_id}/delete",
                     headers={
                         "Authorization": f"Bearer {token}",
                         "Accept": "application/json",
                     },
-                    data=form,
                     ssl=self.verify_ssl,
-                    timeout=aiohttp.ClientTimeout(total=30),
-                ) as upload_resp:
-                    if upload_resp.status != 200:
-                        err_text = await upload_resp.text()
-                        _LOGGER.error(
-                            "GigaChat Audio file upload failed (%s): %s",
-                            upload_resp.status,
-                            err_text,
-                        )
-                        return ""
-                    upload_json = await upload_resp.json()
-                    file_id = str(upload_json.get("id") or "")
-                    if not file_id:
-                        return ""
-
-                recognized = ""
-                for candidate in (
-                    "GigaChat-2",
-                    "GigaChat-2-Pro",
-                    "GigaChat-2-Max",
-                    "GigaChat",
+                    timeout=aiohttp.ClientTimeout(total=10),
                 ):
-                    payload = {
-                        "model": candidate,
-                        "messages": [
-                            {
-                                "role": "system",
-                                "content": (
-                                    "Ты — система распознавания речи (Speech-to-Text). "
-                                    "Дословно расшифруй речь пользователя из прикреплённого аудиофайла на русском языке. "
-                                    "Верни ТОЛЬКО распознанную фразу без кавычек, без комментариев и без пояснений. "
-                                    "НЕ отвечай на вопрос из аудио, напиши только то, что произнёс человек."
-                                ),
-                            },
-                            {
-                                "role": "user",
-                                "content": "Расшифруй аудиозапись дословно.",
-                                "attachments": [file_id],
-                            },
-                        ],
-                        "temperature": 0.01,
-                        "max_tokens": 256,
-                        "stream": False,
-                    }
-                    async with session.post(
-                        f"{GIGACHAT_BASE_URL}/chat/completions",
-                        headers={
-                            "Authorization": f"Bearer {token}",
-                            "Content-Type": "application/json",
-                            "Accept": "application/json",
-                        },
-                        json=payload,
-                        ssl=self.verify_ssl,
-                        timeout=aiohttp.ClientTimeout(total=30),
-                    ) as resp:
-                        if resp.status == 200:
-                            res_data = await resp.json()
-                            choices = res_data.get("choices", [])
-                            if choices:
-                                recognized = (
-                                    choices[0].get("message", {}).get("content") or ""
-                                ).strip()
-                                break
-                        else:
-                            err_text = await resp.text()
-                            _LOGGER.debug(
-                                "GigaChat Audio STT (%s) returned %s: %s",
-                                candidate,
-                                resp.status,
-                                err_text,
-                            )
-
-                try:
-                    async with session.post(
-                        f"{GIGACHAT_BASE_URL}/files/{file_id}/delete",
-                        headers={
-                            "Authorization": f"Bearer {token}",
-                            "Accept": "application/json",
-                        },
-                        ssl=self.verify_ssl,
-                        timeout=aiohttp.ClientTimeout(total=10),
-                    ):
-                        pass
-                except Exception:  # noqa: BLE001
                     pass
+            except Exception:  # noqa: BLE001
+                pass
 
-                recognized = recognized.strip().strip("\"'«»")
-                _LOGGER.info("GigaChat Audio STT recognized: %s", recognized)
-                return recognized
+            recognized = recognized.strip().strip("\"'«»")
+            _LOGGER.info("GigaChat Audio STT recognized: %s", recognized)
+            return recognized
         except Exception as err:  # noqa: BLE001
             _LOGGER.error("GigaChat Audio STT exception: %s", err)
             return ""

@@ -1,16 +1,23 @@
 {
   "domain": "gigachat_generative_ai_conversation",
   "name": "Sber GigaChat AI",
-  "after_dependencies": ["assist_pipeline", "ffmpeg", "intent"],
+  "after_dependencies": ["assist_pipeline", "intent"],
+  "categories": [
+    "ai_voice.ai_models",
+    "ai_voice.speech",
+    "ai_voice.voice_assistants"
+  ],
   "codeowners": ["@Eugen417"],
   "config_flow": true,
+  "connectivity": ["cloud"],
   "dependencies": ["conversation"],
   "documentation": "https://github.com/Eugen417/HA-GigaChat-generative_ai_conversation",
   "integration_type": "service",
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/Eugen417/HA-GigaChat-generative_ai_conversation/issues",
   "requirements": [],
-  "version": "1.2.19"
+  "version": "1.3.0"
 }
+
 
 

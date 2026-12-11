@@ -1,0 +1,21 @@
+{
+  "entity": {
+    "sensor": {
+      "tokens_used": {
+        "default": "mdi:counter"
+      },
+      "images_generated": {
+        "default": "mdi:image-multiple"
+      },
+      "characters_synthesized": {
+        "default": "mdi:script-text-outline"
+      },
+      "requests_recognized": {
+        "default": "mdi:microphone-message"
+      },
+      "estimated_cost": {
+        "default": "mdi:currency-rub"
+      }
+    }
+  }
+}

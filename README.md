@@ -1,227 +1,181 @@
 <p align="center">
-  <img width="160" alt="Sber GigaChat AI Logo" src="images/logo.png" />
-</p>
-
-<h1 align="center">Sber GigaChat AI Integration for Home Assistant</h1>
-<h2 align="center">Сделай свой умный дом по-настоящему умным со Сбер GigaChat и SaluteSpeech!</h2>
-
-<p align="center">
-  <a href="https://github.com/hacs/integration"><img alt="hacs_badge" src="https://img.shields.io/badge/HACS-Default-41BDF5.svg" /></a>
-  <a href="https://github.com/Eugen417/HA-GigaChat-generative_ai_conversation/releases"><img alt="GitHub Release" src="https://img.shields.io/github/v/release/Eugen417/HA-GigaChat-generative_ai_conversation" /></a>
-  <a href="https://github.com/Eugen417/HA-GigaChat-generative_ai_conversation/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/Eugen417/HA-GigaChat-generative_ai_conversation/total" /></a>
-  <a href="https://www.home-assistant.io/"><img alt="Home Assistant" src="https://img.shields.io/badge/Home%20Assistant-2025.8%2B%20%7C%202026.x-blue.svg" /></a>
-  <a href="https://opensource.org/licenses/MIT"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-yellow.svg" /></a>
-</p>
-
-<p align="center">
   <b>🇷🇺 Русский</b> | <a href="README.en.md">🇬🇧 English</a>
 </p>
 
-Полнофункциональная интеграция **Sber GigaChat AI (GigaChat 2 / 3 / 3.5, Kandinsky 3.1 и SaluteSpeech)** для **Home Assistant**, построенная по современной сервисной архитектуре `ConfigSubentry` и `ChatLog` (аналогично официальным интеграциям **Google Gemini**, **Ollama** и пользовательской [HA-Yandex-generative_ai_conversation](https://github.com/Eugen417/HA-Yandex-generative_ai_conversation)). Совместима с **Home Assistant 2025.8+ и 2026.x**.
-
-Интеграция поддерживает **гибридную работу сразу с двумя платформами Сбера** — **[Cloud.ru Evolution Foundation Models](https://cloud.ru/products/evolution-ai-factory/catalog-foundation-models)** и **[Sber Studio (`developers.sber.ru/studio`)](https://developers.sber.ru/studio)** — и объединяет в одном подключении **5 независимых ИИ-служб** для голосового ассистента **Assist** и автоматизаций умного дома:
-
-1. 💬 **Диалоговая система (`GigaChat Conversation`)** на базе **GigaChat 2 Pro / Max / Lite** и **GigaChat 3 Pro / Ultra / 3.5 Reasoning** с полноценным управлением умным домом (Native Function Calling).
-2. 🎙 **Распознавание речи (`GigaASR / SaluteSpeech STT`)** — гибридное распознавание голоса через **Cloud.ru (`GigaChat/GigaASR`, `openai/whisper-large-v3`)**, мультимодальный **Sber Studio GigaChat Audio STT** или прямой **SaluteSpeech API**.
-3. 🔊 **Синтез речи (`SaluteSpeech TTS`)** — живая озвучка ответов через **Cloud.ru Realtime WebSocket (`GigaChat/SaluteSpeech` — 9 голосов 24 кГц: `Bab-Freespeech`, `Bab-Energetic`, `Bab-Debate`, `Mer-Operator`, `Kaz-Lifelike`, `Tsb-Freespeech`, `Tsb-Hesitating`, `Gli-Freespeech`, `Gli-Operator`)** или классический **SaluteSpeech API** (*Наталья, Борис, Марфа, Тарас, Александра, Сергей, Kira*).
-4. 🧠 **Задача ИИ — текст, данные и Vision (`GigaChat AI Task`)** — генерация текста, структурированных JSON-данных и **мультимодальный анализ изображений и камер (`GigaChat Vision`)** — штатный аналог `llmvision.image_analyzer`.
-5. 🎨 **Задача ИИ — генерация изображений (`GigaChat AI Task image`)** — создание изображений на базе встроенной нейросети **Kandinsky 3.1 (`text2image`)** через GigaChat API.
-
 <p align="center">
-  <img width="720" alt="Общий вид интеграции Sber GigaChat AI и всех 5 ИИ-служб в Home Assistant" src="images/services_overview.png" />
+  <img width="128" alt="Sber GigaChat AI" src="custom_components/gigachat_generative_ai_conversation/brand/icon@2x.png" />
 </p>
 
+<h1 align="center">Sber GigaChat AI для Home Assistant</h1>
+
+<!-- ha-marketplace:exclude-start -->
 <p align="center">
-  <img width="780" alt="Страница службы GigaChat Conversation с диагностическими сенсорами токенов и затрат в рублях" src="images/device_diagnostics.png" />
+  <a href="https://www.home-assistant.io/integrations/marketplace/"><img alt="Marketplace" src="https://img.shields.io/badge/Marketplace-Default-41BDF5.svg" /></a>
+  <a href="https://github.com/Eugen417/HA-GigaChat-generative_ai_conversation/releases"><img alt="Release" src="https://img.shields.io/github/v/release/Eugen417/HA-GigaChat-generative_ai_conversation" /></a>
+  <a href="https://github.com/Eugen417/HA-GigaChat-generative_ai_conversation/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/Eugen417/HA-GigaChat-generative_ai_conversation/total" /></a>
+  <a href="https://www.home-assistant.io/"><img alt="Home Assistant" src="https://img.shields.io/badge/Home%20Assistant-2025.8%2B%20%7C%202026.x-blue.svg" /></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-yellow.svg" /></a>
 </p>
+<!-- ha-marketplace:exclude-end -->
 
----
+Интеграция объединяет модели **GigaChat 2 / 3 / 3.5**, речевые сервисы **SaluteSpeech / GigaASR** и генерацию картинок **Kandinsky 3.1** в одном подключении для голосового ассистента **Assist** и автоматизаций Home Assistant (`2025.8+` и `2026.x`).
 
-## ✨ Главные возможности
+Работает сразу с двумя площадками Сбера — **[Cloud.ru Evolution](https://cloud.ru/products/evolution-ai-factory/catalog-foundation-models)** и **[Sber Studio](https://developers.sber.ru/studio)** — можно указать один из ключей или оба в паре.
 
-* 🧩 **Современная модульная архитектура (`Subentries`):** Как в интеграциях *Google Gemini*, *Ollama* и *Yandex AI Studio*, каждая служба (`Conversation`, `STT`, `TTS`, `AI Task`, `AI Task image`) является отдельным сервисным устройством со своей кнопкой настроек ⚙️. Вы можете добавлять несколько диалоговых агентов с разными инструкциями и моделями.
-* 🏠 **Полноценное управление Умным Домом (Native Function Calling):** Агент использует нативный механизм `ChatLog` и `llm.ToolInput` Home Assistant и массив `functions` GigaChat API с автоматической нормализацией JSON Schema (`anyOf`/`oneOf`) и `functions_state_id`. При вопросах вроде *«Какая температура в спальне?»* или командах *«Включи свет на кухне»* GigaChat вызывает инструменты Home Assistant (`GetLiveContext`, `HassTurnOn` и др.), получает реальные состояния датчиков и формирует точный голосовой ответ.
-* 🔄 **Умный гибридный режим Cloud.ru + Sber Studio с автоматическим резервированием:**
-  * Интеграция позволяет указать одновременно ключ **Cloud.ru Evolution Foundation Models** и ключ **Sber Studio (`developers.sber.ru/studio`)**, автоматически распределяя запросы между платформами (например, синтез речи **`SaluteSpeech TTS`** через WebSocket `/v1/realtime` на Cloud.ru, а диалоги `LLM`, мультимодальное распознавание речи `GigaChat Audio STT`, анализ камер `Vision` и генерацию изображений **Kandinsky 3.1** — через Sber Studio или Cloud.ru с автоматическим фоллбэком).
-* 🔐 **Автоматический OAuth 2.0 и работа без установки сертификатов Минцифры:** Интеграция сама получает и кэширует 30-минутные Bearer-токены через `ngw.devices.sberbank.ru:9443/api/v2/oauth` и по умолчанию обходит ошибку проверки российского корневого сертификата НУЦ Минцифры в Docker/HAOS (`verify_ssl=False`).
-* 🖼 **Разделённые службы AI Task + Vision-анализ камер:**
-  * **`GigaChat AI Task`** — генерация текста/JSON-данных (`ai_task.generate_data`) и **анализ снимков с камер (`SUPPORT_ATTACHMENTS`)** через мультимодальный API GigaChat (`/api/v1/files` + `attachments`) или Vision-модели Cloud.ru.
-  * **`GigaChat AI Task image`** — генерация картинок (`ai_task.generate_image`) через встроенную в GigaChat модель **Kandinsky 3.1 (`text2image`)**.
-* 📊 **Учёт токенов и расчётных затрат (`sensor.py`, валюта `RUB`):** Для каждой из 5 служб автоматически создаются диагностические сенсоры использования (токены, изображения, символы TTS, запросы STT) и ориентировочной стоимости в рублях (`RUB`) с сохранением состояния после перезагрузки Home Assistant (`RestoreSensor`).
-  > ℹ️ **Обратите внимание:** сенсоры **`Затраты (RUB)`** показывают **примерный (ориентировочный) расчётный показатель**, который не учитывает ряд факторов (наличие бесплатных квот и бонусных грантов, акции и ночные скидки, кэширование промптов, посекундное округление аудио и индивидуальные условия тарификации). Актуальные квоты, остатки пакетов и действующие цены пользователь должен проверять самостоятельно в личном кабинете и официальной документации [Sber Studio](https://developers.sber.ru/docs/ru/gigachat/tariffs/individual-tariffs) и [Cloud.ru Foundation Models](https://cloud.ru/products/evolution-ai-factory/catalog-foundation-models).
+### Что создаётся после подключения
 
----
-
-## 📦 Установка
-
-### Вариант 1: Через HACS / Marketplace (Рекомендуется)
-
-[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=Eugen417&repository=HA-GigaChat-generative_ai_conversation&category=integration)
-
-1. Нажмите кнопку выше или откройте **HACS / Marketplace** в вашем Home Assistant.
-2. Найдите в поиске **Sber GigaChat AI**, нажмите **Скачать** и **перезагрузите Home Assistant**.
-
-### Вариант 2: Ручная установка
-1. Скачайте архив репозитория и скопируйте папку `custom_components/gigachat_generative_ai_conversation` в директорию `/config/custom_components/` вашего Home Assistant.
-2. Перезагрузите Home Assistant.
-
----
-
-## 🔑 Настройка и разбор всех 3 полей ключей
-
-Подробная пошаговая инструкция со скриншотами каждого шага доступна в отдельном файле:
-👉 **[Пошаговая инструкция по получению ключей в Cloud.ru и Sber Studio (API_KEY_GUIDE.md)](API_KEY_GUIDE.md)**
+1. **Диалоговый агент (`GigaChat Conversation`)** — управление светом, климатом, медиа и датчиками голосом или в чате, включая поддержку сторонних MCP-инструментов.
+2. **Распознавание речи (`SaluteSpeech STT`)** — `GigaChat/GigaASR` и `Whisper` через Cloud.ru, прямое распознавание `GigaChat-Audio` через Sber Studio либо классический `SaluteSpeech`.
+3. **Синтез речи (`SaluteSpeech TTS`)** — 9 потоковых голосов 24 кГц через Cloud.ru WebSocket (`/v1/realtime`) или голоса классического `SaluteSpeech`.
+4. **Задача ИИ (`GigaChat AI Task`)** — генерация текста, JSON по схеме и осмотр снимков с камер (`ai_task.generate_data` с вложениями).
+5. **Генерация картинок (`GigaChat AI Task image`)** — создание иллюстраций через встроенный **Kandinsky 3.1** (`ai_task.generate_image`).
+6. **Задача оценки ИИ (`GigaChat AI Task evaluate`)** — действие `ai_task.evaluate` и системное поле **«Решения» (`Decisions`)** в `HA 2026.11+` (вопросы `noul`, `choice`, `score` по состояниям датчиков и снимкам с камер).
 
 <p align="center">
-  <img width="460" alt="Окно подключения Sber GigaChat AI и разбор всех 3 полей ключей в Home Assistant" src="images/ha_setup_keys.png" />
-</p>
-
-В окне настройки интеграции (**Настройки -> Устройства и службы -> Добавить интеграцию -> Sber GigaChat AI**) предусмотрено **3 поля для ключей**. Для полноценной работы всех 5 служб рекомендуется заполнить **Поле 1 (`Cloud.ru`) + Поле 2 (`Sber Studio`)**:
-
-### 📋 Подробное назначение полей в настройках
-
-| Поле в настройках Home Assistant | Где получить ключ | Статус поля | За какие службы и функции отвечает |
-| :--- | :--- | :--- | :--- |
-| **1. API-ключ Cloud.ru Foundation Models** | `Key Secret` сервисного аккаунта в [console.cloud.ru](https://console.cloud.ru) | **Основной ключ #1** *(рекомендуется)* | • 🔊 **Синтез речи (`SaluteSpeech TTS`)** через WebSocket `/v1/realtime` (`GigaChat/SaluteSpeech` — 9 голосов: `Bab-Freespeech`, `Bab-Energetic`, `Bab-Debate`, `Mer-Operator`, `Kaz-Lifelike`, `Tsb-Freespeech`, `Tsb-Hesitating`, `Gli-Freespeech`, `Gli-Operator`).<br>• 💬 Модели `[Cloud.ru]` (`GigaChat-3-Pro`, `GigaChat 3.5 Reasoning`, `GigaChat 3 10B`), 🎙 распознавание речи `GigaASR` / `Whisper` и 👁 Vision `Qwen3.6` / `Kimi-K2.6`. |
-| **2. Ключ авторизации GigaChat в Sber Studio *(опционально)*** | `Authorization Key` (Base64) в проекте `GigaChat API` на [developers.sber.ru/studio](https://developers.sber.ru/studio) | **Опциональный ключ #1** *(рекомендуется указывать в паре с Полем 1)* | Обеспечивает работу через API Sber Studio и служит автоматическим резервом (фоллбэком) для Cloud.ru:<br>• 💬 **Диалоги и управление умным домом** (`GigaChat-2-Pro`, `GigaChat-3-Ultra`, `GigaChat-2-Max`, `GigaChat-2`);<br>• 🎙 **Распознавание голоса (`GigaChat Audio STT`)** через мультимодальный вход `/api/v1/files`;<br>• 👁 **Vision-анализ камер (`GigaChat AI Task`)**;<br>• 🎨 **Генерация картинок Kandinsky 3.1 (`GigaChat AI Task image`)** *(доступна только по этому ключу)*. |
-| **3. Архивный ключ SaluteSpeech в Sber Studio *(опционально)*** | `Authorization Key` (Base64) от старого проекта `SaluteSpeech` в `developers.sber.ru` | **Опциональный ключ #2** *(оставьте ПУСТЫМ, если нет старого ключа!)* | Нужен **только** владельцам архивных проектов `SaluteSpeech` в Sber Studio для прямого доступа к `smartspeech.sber.ru` (для новых аккаунтов речевые сервисы перенесены в Cloud.ru). **Если у вас нет отдельного старого ключа SaluteSpeech — оставьте это поле пустым!** |
-
----
-
-### 💡 Зачем указывать второй («опциональный») ключ Sber Studio вместе с ключом Cloud.ru?
-
-Платформы **Cloud.ru Evolution** и **Sber Studio** дополняют друг друга:
-- В **Cloud.ru Evolution** доступен синтез речи **`GigaChat/SaluteSpeech` (TTS)** через протокол `/v1/realtime`, а также модели семейства `GigaChat 3`, `GigaASR` и `Whisper`.
-- В **Sber Studio (`developers.sber.ru/studio`)** доступен пакет `GigaChat API` (`GigaChat-2-Pro`, `GigaChat-3-Ultra`, `GigaChat-2-Max`, `GigaChat-2`), мультимодальная обработка аудио и изображений через `/api/v1/files`, а также встроенная генерация изображений **Kandinsky 3.1 (`text2image`)**, которой нет в Cloud.ru.
-
-Когда вы заполняете **Поле 1 (`Cloud.ru`) + Поле 2 (`Sber Studio`)**, а **Поле 3 оставляете пустым**, интеграция автоматически объединяет возможности обеих платформ:
-1. 🎙 **Распознавание речи (`STT`)** — использует `GigaASR` / `Whisper` на Cloud.ru, а при отсутствии средств на рублёвом счёте Cloud.ru (`402`) автоматически переключается на мультимодальный **`Sber Studio GigaChat Audio STT`** (Поле 2).
-2. 💬 **Диалоги и управление домом (`Conversation`)** — работают как с моделями `[Sber Studio]` (`GigaChat-2-Pro`, `GigaChat-3-Ultra`), так и с моделями `[Cloud.ru]` (`GigaChat-3-Pro`, `GigaChat 3.5`), автоматически резервируя запросы через Поле 2.
-3. 🔊 **Синтез речи (`TTS`)** — работает через **`Cloud.ru Realtime WebSocket`** (Поле 1).
-4. 👁 **Vision-анализ камер и генерация картинок Kandinsky 3.1** — работают через **Поле 2 (`Sber Studio`)**.
-
-### 📊 Сравнение режимов в зависимости от введённых ключей
-
-| Какие поля заполнены | Диалоги (`Conversation`) | Распознавание речи (`STT`) | Озвучка (`TTS`) | Vision камер (`AI Task`) | Генерация картинок (`Kandinsky 3.1`) |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| 🌟 **Поле 1 (`Cloud.ru`) + Поле 2 (`Sber Studio`)**<br>*(Рекомендуемый гибридный режим)* | ✅ Sber Studio + Cloud.ru (с авто-резервом) | ✅ Cloud.ru `GigaASR` + авто-фоллбэк на `GigaChat Audio STT` | ✅ Cloud.ru `/v1/realtime` (`SaluteSpeech`) | ✅ Sber Studio Vision + Cloud.ru Vision | ✅ Работает (`Kandinsky 3.1`) |
-| 💳 **Только Поле 1 (`Cloud.ru`)** | ✅ Модели `[Cloud.ru]` (при пополненном балансе) | ✅ `GigaASR` / `Whisper` (при пополненном балансе) | ✅ Cloud.ru `/v1/realtime` (`SaluteSpeech`) | ✅ `Qwen3.6` / `Kimi-K2.6` (при пополненном балансе) | ❌ Нет (нужно Поле 2) |
-| 🧩 **Только Поле 2 (`Sber Studio`)** | ✅ Модели `[Sber Studio]` | ✅ `GigaChat Audio STT` | ❌ Нет (нужно Поле 1 или архивное Поле 3) | ✅ Sber Studio Vision | ✅ Работает (`Kandinsky 3.1`) |
-
-> ⚠️ **Важное предупреждение по Полю 3 (`Архивный ключ SaluteSpeech в Sber Studio`):**
-> Не вставляйте в 3-е поле ключ от Cloud.ru или обычный ключ от GigaChat API! Сервер `smartspeech.sber.ru` принимает только старые ключи со scope `SALUTE_SPEECH_PERS`. Если вставить туда ключ от Cloud.ru, появится ошибка `400 Can't decode 'Authorization' header`. **Оставьте 3-е поле пустым.**
-
-### Как переключаться между моделями `[Sber Studio]` и `[Cloud.ru]` (и голосами TTS):
-- В настройках интеграции автоматически отображаются **только те модели и голоса, для которых активирован соответствующий API-ключ**:
-  - Если заполнены **Поле 1 (`Cloud.ru`) + Поле 2 (`Sber Studio`)**, а **Поле 3 (`Архивный ключ SaluteSpeech`)** оставлено пустым — в службе **`SaluteSpeech TTS`** используется модель **`GigaChat/SaluteSpeech [Cloud.ru]`**, а в настройках Голосового помощника (**Assist -> Голос**) доступны все **9 голосов Cloud.ru (24 кГц)**: `Bab-Freespeech`, `Bab-Energetic`, `Bab-Debate`, `Mer-Operator`, `Kaz-Lifelike`, `Tsb-Freespeech`, `Tsb-Hesitating`, `Gli-Freespeech`, `Gli-Operator`.
-  - Если дополнительно заполнен архивный ключ в **Поле 3**, в настройках ⚙️ службы `SaluteSpeech TTS` можно переключить модель синтеза на **`SaluteSpeech Classic [Sber Studio]`** — тогда в Голосовом помощнике появятся классические голоса `smartspeech.sber.ru` (*Наталья, Борис, Марфа, Тарас, Александра, Сергей, Kira*).
-- В настройках ⚙️ службы **`GigaChat Conversation`** (или **`GigaChat AI Task`**) снимите галочку **«Рекомендуемые настройки модели»** — появится список выбора модели:
-  - Модели **`[Sber Studio]`** (`GigaChat-2-Pro`, `GigaChat-3-Ultra`, `GigaChat-2-Max`, `GigaChat-2`) — работают через ключ `developers.sber.ru/studio` (Поле 2).
-  - Модели **`[Cloud.ru]`** (`GigaChat/GigaChat-3-Pro`, `ai-sage/GigaChat3.5-432B-A28B-Reasoning`, `ai-sage/GigaChat3-10B-A1.8B`, `Qwen/Qwen3.6-35B-A3B`) — работают через ключ **Cloud.ru Evolution** (Поле 1; при необходимости интеграция автоматически резервирует запрос через Поле 2).
-
-### 💰 О работе диагностических счётчиков затрат (`Затраты (RUB)`)
-
-> ⚠️ **Важно:**
-> Диагностические счётчики расходов в Home Assistant являются **примерным справочным показателем**, который не учитывает ряд факторов:
-> - наличие и остаток бесплатных квот (`Freemium`) или бонусных грантов на счёте;
-> - временные акции, ночные скидки, кэширование системного промпта (`precached_prompt_tokens`) и сгорание неиспользованного остатка месячных пакетов;
-> - правила округления длительности аудио и индивидуальные тарифы (`PERS` / `B2B` / `CORP`).
->
-> **Пользователь должен самостоятельно проверять актуальность своих квот, тарифов и цен** в личном кабинете и официальной документации:
-> - 📄 [Тарифы GigaChat API в Sber Studio](https://developers.sber.ru/docs/ru/gigachat/tariffs/individual-tariffs)
-> - 📄 [Каталог и цены моделей в Cloud.ru Evolution Foundation Models](https://cloud.ru/products/evolution-ai-factory/catalog-foundation-models)
-
-<p align="center">
-  <img width="280" alt="Настройки диалогового агента GigaChat Conversation" src="images/conversation_settings.png" />
-  <img width="280" alt="Настройка голосового ассистента Assist с GigaChat и SaluteSpeech" src="images/assist_pipeline.png" />
-  <img width="260" alt="Диалог с GigaChat Conversation в Assist (температура в спальне)" src="images/assist_chat.png" />
+  <img width="720" alt="Службы Sber GigaChat AI в Home Assistant" src="images/services_overview.png" />
 </p>
 
 ---
 
-## 🎨 Использование AI Task (Генерация картинок, данных и Vision)
+## Установка
 
-Интеграция создаёт две отдельные специализированные службы (вы можете назначить их по умолчанию в **Настройки -> Система -> Общие -> Предложения от ИИ**):
-- **`GigaChat AI Task`** (`ai_task.gigachat_ai_task`) — для генерации текста, структурированных данных (`ai_task.generate_data`) и анализа снимков с камер (`attachments`).
-- **`GigaChat AI Task image`** (`ai_task.gigachat_ai_task_image`) — для генерации изображений (`ai_task.generate_image`) через **Kandinsky 3.1 (`text2image`)**.
+<!-- ha-marketplace:exclude-start -->
+[![Open your Home Assistant instance and open a repository in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=Eugen417&repository=HA-GigaChat-generative_ai_conversation&category=integration)
+<!-- ha-marketplace:exclude-end -->
+
+1. В Home Assistant откройте **Настройки → Маркетплейс**, найдите **Sber GigaChat AI** и нажмите **Установить**.
+2. Перезапустите Home Assistant.
+3. Перейдите в **Настройки → Устройства и службы → Добавить интеграцию → Sber GigaChat AI**.
+
+<!-- ha-marketplace:exclude-start -->
+<details>
+<summary>Ручная установка (без Маркетплейса)</summary>
+
+Скопируйте папку `custom_components/gigachat_generative_ai_conversation` в `/config/custom_components/` вашего Home Assistant и перезапустите сервер.
+</details>
+<!-- ha-marketplace:exclude-end -->
+
+---
+
+## Ключи и настройка
+
+Пошаговая инструкция со скриншотами личных кабинетов вынесена в **[API_KEY_GUIDE.md](API_KEY_GUIDE.md)**.
 
 <p align="center">
-  <img width="420" alt="Выбор GigaChat AI Task и GigaChat AI Task image в настройках Предложения от ИИ" src="images/ai_suggestions.png" />
+  <img width="440" alt="Окно настройки ключей Sber GigaChat AI" src="images/ha_setup_keys.png" />
 </p>
 
-### Пример 1: Генерация изображения через Kandinsky 3.1 (`ai_task.generate_image`)
+| Поле | Откуда брать | Зачем нужно |
+| :--- | :--- | :--- |
+| **API-ключ Cloud.ru (`Key Secret`)** | Сервисный аккаунт в [console.cloud.ru](https://console.cloud.ru) | Живая озвучка **SaluteSpeech TTS** (9 голосов 24 кГц), модели `GigaChat 3 Pro` / `3.5` / `Qwen 3.6 Vision` и распознавание `GigaASR` / `Whisper`. |
+| **Ключ авторизации Sber Studio** | Проект `GigaChat API` на [developers.sber.ru/studio](https://developers.sber.ru/studio) | Модели `GigaChat-2-Pro` / `GigaChat-3-Ultra`, голосовое распознавание **`GigaChat-Audio`**, осмотр камер и генерация картинок **Kandinsky 3.1**. Служит резервом, если на Cloud.ru нулевой рублёвый баланс. |
+| **Архивный ключ SaluteSpeech** *(необязательно)* | Старый проект `SaluteSpeech` в `developers.sber.ru` | **Оставьте пустым**, если у вас нет старого отдельного ключа `SALUTE_SPEECH_PERS`. |
+| **Проверять SSL-сертификат Минцифры** | По умолчанию `Выкл` | Оставляйте выключенным в HAOS / Docker, где не установлены корневые сертификаты НУЦ Минцифры. |
 
+---
+
+## Голосовой ассистент Assist и спутники ESPHome / Wyoming
+
+<p align="center">
+  <img width="260" alt="Настройки диалогового агента" src="images/conversation_settings.png" />
+  <img width="260" alt="Голосовой конвейер Assist" src="images/assist_pipeline.png" />
+  <img width="245" alt="Чат Assist" src="images/assist_chat.png" />
+</p>
+
+- **Инструменты ИИ на голосовых колонках и в чате:** в поле **Инструменты ИИ** (`AI tools`) у диалогового агента обязательно отметьте **`Управление устройствами` (`Device control`)** (и при необходимости пользовательские сервисы вроде `SmartPlex`). Если рядом отмечены админские инструменты (**`Home Assistant`**, **`HA-MCP`**), они будут работать в браузере и мобильном приложении у администратора, а на физических колонках ESPHome / Wyoming автоматически пропустятся без ошибки `Unauthorized`.
+- **Быстрый STT без баланса на Cloud.ru:** если на счёте Cloud.ru `0 ₽`, откройте настройки **`SaluteSpeech STT`** и выберите модель **`GigaChat-Audio`** — голос будет распознаваться напрямую через Sber Studio без паузы на проверку Cloud.ru.
+
+---
+
+## Примеры автоматизаций (`AI Task`)
+
+Назначить службы по умолчанию можно в **Настройки → Система → Общие → Предложения от ИИ** (включая поле **«Решения»** для `GigaChat AI Task evaluate`).
+
+<p align="center">
+  <img width="420" alt="Назначение служб ИИ в настройках Home Assistant" src="images/ai_suggestions.png" />
+</p>
+
+### 1. Осмотр камеры (`ai_task.generate_data`)
+```yaml
+action: ai_task.generate_data
+data:
+  entity_id: ai_task.gigachat_ai_task
+  task_name: "Камера у входа"
+  instructions: "Коротко опиши, кто или что находится перед дверью."
+  attachments:
+    - media_content_id: media-source://camera/camera.front_door
+      media_content_type: image/jpeg
+response_variable: door_check
+```
+
+### 2. Генерация картинки Kandinsky 3.1 (`ai_task.generate_image`)
 ```yaml
 action: ai_task.generate_image
 data:
   entity_id: ai_task.gigachat_ai_task_image
-  task_name: "Погода на сегодня"
-  instructions: "Уютный умный дом в осеннем лесу, мягкий тёплый свет в окнах, кинематографичный стиль"
-response_variable: generated_image
+  task_name: "Обложка погоды"
+  instructions: "Уютный загородный дом зимним вечером, тёплый свет в окнах"
+response_variable: cover_image
 ```
 
-### Пример 2: Генерация структурированных данных через GigaChat (`ai_task.generate_data`)
-
+### 3. Оценка и принятие решений (`ai_task.evaluate`, `HA 2026.11+`)
 ```yaml
-action: ai_task.generate_data
+action: ai_task.evaluate
 data:
-  entity_id: ai_task.gigachat_ai_task
-  task_name: "Краткая сводка по дому"
-  instructions: "Составь краткую сводку для утреннего приветствия на основе погоды и температуры в спальне."
-response_variable: summary
-```
-
-### Пример 3: Анализ камер и изображений (Vision — аналог `llmvision.image_analyzer`)
-
-Служба `GigaChat AI Task` поддерживает флаг `SUPPORT_ATTACHMENTS` (прикрепление камер и изображений), автоматически загружает снимок в GigaChat (`/api/v1/files`), анализирует его через мультимодальную модель **`GigaChat-2-Pro`** и удаляет временный файл:
-
-```yaml
-action: ai_task.generate_data
-data:
-  entity_id: ai_task.gigachat_ai_task
-  task_name: "Анализ камеры у входа"
-  instructions: "Опиши на русском языке, что происходит на камере. Есть ли люди или машины?"
+  entity_id: ai_task.gigachat_ai_task_evaluate
+  task_name: "Проверка ворот"
   attachments:
-    - media_content_id: media-source://camera/camera.vkhodnaia_dver
+    - media_content_id: media-source://camera/camera.gate
       media_content_type: image/jpeg
-response_variable: camera_analysis
+  questions:
+    car_arrived:
+      type: noul
+      instructions: "Стоит ли машина непосредственно перед воротами?"
+response_variable: gate_decision
 ```
 
 ---
 
-## 📂 Структура репозитория
+## Обновление данных и учёт затрат
 
-```text
-HA-GigaChat-generative_ai_conversation/
-├── .github/workflows/          # GitHub Actions (Hassfest & HACS Validation, Release)
-├── custom_components/
-│   └── gigachat_generative_ai_conversation/
-│       ├── __init__.py         # Инициализация интеграции и управление Subentries
-│       ├── ai_task.py          # Платформа AI Task (GigaChat + Vision + Kandinsky 3.1)
-│       ├── brand/              # Локальные иконки и логотипы интеграции (icon.png, logo.png)
-│       ├── config_flow.py      # Мастер настройки, Reconfigure и ConfigSubentryFlow
-│       ├── const.py            # Константы, модели, Scope и список голосов SaluteSpeech
-│       ├── conversation.py     # Диалоговый агент для Assist
-│       ├── diagnostics.py      # Диагностика интеграции с маскированием ключей
-│       ├── entity.py           # Базовый класс OAuth 2.0, Cloud.ru/Sber Studio LLM и цикл Function Calling
-│       ├── manifest.json       # Манифест интеграции
-│       ├── sensor.py           # Сенсоры учёта токенов, запросов и расчётных затрат (RUB)
-│       ├── strings.json        # Строки локализации
-│       ├── stt.py              # Распознавание речи (Cloud.ru GigaASR/Whisper + Sber Studio Audio STT + SaluteSpeech)
-│       ├── tts.py              # Синтез речи (Cloud.ru Realtime WebSocket SaluteSpeech + Sber SaluteSpeech)
-│       └── translations/       # Переводы (ru.json, en.json)
-├── images/                     # Скриншоты документации и настройки ключей
-├── API_KEY_GUIDE.md            # Пошаговая инструкция по получению ключей в Cloud.ru и Sber Studio
-├── CHANGELOG.md                # История изменений
-├── LICENSE                     # Лицензия MIT
-├── README.en.md                # Документация на английском языке (English documentation)
-├── README.md                   # Основная документация
-└── hacs.json                   # Конфигурация HACS
-```
+Интеграция не опрашивает облако по таймеру в фоне: сетевые запросы выполняются **только в момент вашего обращения** к ассистенту или вызова действия `ai_task.*` (OAuth-токен Sber Studio кэшируется на 30 минут, остаток квот Sber Studio — на 5 минут).
+
+<p align="center">
+  <img width="720" alt="Сенсоры токенов и расчётных затрат" src="images/device_diagnostics.png" />
+</p>
+
+У каждой службы есть диагностические счётчики запросов/токенов и **«Расчётные затраты (`RUB`)»** с сохранением значений при перезапуске. Счётчик рублей — ориентировочный: он не знает о ваших бесплатных пакетах `Freemium`, бонусных грантах и индивидуальных скидках, поэтому точный баланс проверяйте в кабинетах [Sber Studio](https://developers.sber.ru/docs/ru/gigachat/tariffs/individual-tariffs) и [Cloud.ru](https://cloud.ru/products/evolution-ai-factory/catalog-foundation-models).
 
 ---
 
-## 📄 Лицензия
+## Известные ограничения
 
-Этот проект распространяется под лицензией **MIT License**. Подробности в файле [LICENSE](LICENSE).
+- Генерация изображений **Kandinsky 3.1** работает только при наличии ключа **Sber Studio** (`text2image` не представлен в каталоге Cloud.ru Foundation Models).
+- Синтез речи **SaluteSpeech TTS** требует либо ключа **Cloud.ru** (9 потоковых голосов `/v1/realtime`), либо архивного ключа `SALUTE_SPEECH_PERS`.
+- Вложения в `ai_task.generate_data` и `ai_task.evaluate` поддерживают изображения и камеры (`JPEG`, `PNG`, `WebP`, `GIF`).
+
+---
+
+## Устранение неполадок
+
+| Симптом в логе или чате | Причина и простое решение |
+| :--- | :--- |
+| `Cloud.ru STT requires ruble balance (402); switching to Sber Studio` | На Cloud.ru нет рублёвого баланса — интеграция сама переключилась на Sber Studio. Чтобы убрать лишнюю задержку, выберите модель **`GigaChat-Audio`** в настройках `SaluteSpeech STT`. |
+| На голосовой колонке не работают админские команды сервера | Ядро HA блокирует `Home Assistant` / `HA-MCP` без админского `user_id`. Для колонок используйте **`Управление устройствами` (`Device control`)** — датчики, свет и медиа работают через него. |
+| `400 Can't decode 'Authorization' header` в речи | В поле «Архивный ключ SaluteSpeech» вставлен ключ от Cloud.ru или GigaChat. Очистите это поле. |
+| Ошибка проверки SSL-сертификата Sber Studio | Отключите галочку **«Проверять SSL-сертификат НУЦ Минцифры»** в настройках ключей интеграции. |
+
+---
+
+## Удаление интеграции
+
+1. Откройте **Настройки → Устройства и службы → Sber GigaChat AI**.
+2. Нажмите меню `⋮` на основной записи и выберите **Удалить**.
+3. При необходимости удалите пакет **Sber GigaChat AI** в разделе **Настройки → Маркетплейс** и перезапустите Home Assistant.
+
+---
+
+## Лицензия
+
+Проект распространяется под лицензией [MIT](LICENSE).
 

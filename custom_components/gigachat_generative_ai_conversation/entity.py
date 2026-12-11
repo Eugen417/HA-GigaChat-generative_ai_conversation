@@ -1,7 +1,8 @@
 """Base entity for the Sber GigaChat AI integration."""
 
+from __future__ import annotations
+
 import asyncio
-import base64
 from collections.abc import Callable
 import logging
 import time
@@ -9,16 +10,6 @@ from typing import Any
 import uuid
 
 import aiohttp
-
-try:
-    import probatio
-except ImportError:
-    probatio = None  # type: ignore[assignment]
-
-try:
-    import voluptuous_openapi
-except ImportError:
-    voluptuous_openapi = None  # type: ignore[assignment]
 
 from homeassistant.components import conversation
 from homeassistant.config_entries import ConfigEntry, ConfigSubentry
@@ -48,6 +39,7 @@ from .const import (
     CONF_TTS_VOICE,
     CONF_VERIFY_SSL,
     DEFAULT_CHAT_MODEL,
+    DEFAULT_CLOUD_RU_CHAT_MODEL,
     DEFAULT_SBER_STUDIO_CHAT_MODEL,
     DEFAULT_SCOPE,
     DEFAULT_SPEECH_SCOPE,
@@ -58,7 +50,19 @@ from .const import (
     OAUTH_URL,
     RECOMMENDED_MAX_TOKENS,
     RECOMMENDED_TEMPERATURE,
+    SUBENTRY_TYPE_AI_TASK_DATA,
+    SUBENTRY_TYPE_AI_TASK_EVALUATE,
+    SUBENTRY_TYPE_AI_TASK_IMAGE,
+    SUBENTRY_TYPE_CONVERSATION,
     get_recommended_model,
+)
+from .helpers import (
+    clean_auth_key,
+    estimate_gigachat_cost_rub,
+    format_structured_output_instruction,
+    is_sber_studio_base64_key,
+    normalize_gigachat_json_schema,
+    schema_to_openapi,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -72,138 +76,14 @@ _LEGACY_MODEL_MAP: dict[str, str] = {
 
 _SMART_HOME_SYSTEM_ADDON = (
     "\n\nПРАВИЛА УПРАВЛЕНИЯ УМНЫМ ДОМОМ HOME ASSISTANT:\n"
-    "1. В статическом списке устройств указаны только названия и комнаты, но НЕТ их текущих показаний!\n"
-    "2. При вопросах пользователя о текущей погоде, температуре, влажности, CO2 или состоянии датчиков "
-    "ОБЯЗАТЕЛЬНО вызови функцию GetLiveContext (или homeassistant__GetLiveContext) без аргументов, "
-    "получи текущие показания и ответь пользователю конкретным числом (например: «Температура в спальне составляет 22,1 °C»). "
-    "КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО отвечать просто названием датчика (например, «Спальня Температура») и запрещено вызывать GetDateTime вместо GetLiveContext!\n"
-    "3. При командах включения, выключения или изменения яркости/температуры света и устройств («Включи...», «Выключи...», «Сделай светлее/темнее...») "
-    "ОБЯЗАТЕЛЬНО вызывай функции управления HassTurnOn, HassTurnOff, HassLightSet или HassClimateSetTemperature (никогда не говори, что включил или выключил устройство, если не вызвал функцию управления!).\n"
-    "4. Никогда не вызывай одну и ту же функцию дважды подряд с одинаковыми аргументами."
+    "1. В статическом списке устройств нет текущих показаний датчиков.\n"
+    "2. При вопросах о температуре, влажности, CO2 или состоянии устройств "
+    "сначала вызови функцию GetLiveContext (или homeassistant__GetLiveContext) без аргументов "
+    "и назови точное значение из ответа функции.\n"
+    "3. При командах включения, выключения, изменения яркости или температуры "
+    "обязательно вызывай функции HassTurnOn, HassTurnOff, HassLightSet или HassClimateSetTemperature.\n"
+    "4. Не вызывай одну и ту же функцию дважды подряд с одинаковыми аргументами."
 )
-
-
-def _clean_auth_key(raw_key: str) -> str:
-    """Strip Basic or Bearer prefix if user included it."""
-    key = raw_key.strip()
-    for prefix in ("Basic ", "basic ", "Bearer ", "bearer "):
-        if key.startswith(prefix):
-            key = key[len(prefix) :].strip()
-    return key
-
-
-def _is_sber_studio_base64_key(key: str) -> bool:
-    """Return True if key is Base64-encoded 'client_id:client_secret' from Sber Studio."""
-    if not key:
-        return False
-    try:
-        padded = key + "=" * (-len(key) % 4)
-        decoded = base64.b64decode(padded, validate=False).decode("utf-8")
-        parts = decoded.split(":")
-        return len(parts) == 2 and len(parts[0]) >= 16 and len(parts[1]) >= 16
-    except Exception:  # noqa: BLE001
-        return False
-
-
-_VALID_GIGACHAT_TYPES = {"string", "number", "integer", "boolean", "array", "object"}
-
-
-def _normalize_gigachat_json_schema(schema: dict[str, Any]) -> dict[str, Any]:
-    """Normalize JSON Schema for GigaChat strict functions validator."""
-    if not isinstance(schema, dict):
-        return {"type": "object", "properties": {}}
-
-    # 1. Resolve anyOf / oneOf / allOf into a single concrete type
-    for union_key in ("anyOf", "oneOf", "allOf"):
-        variants = schema.pop(union_key, None)
-        if isinstance(variants, list) and variants:
-            chosen: dict[str, Any] | None = None
-            for pref_type in ("array", "string", "number", "integer", "boolean", "object"):
-                for v in variants:
-                    if isinstance(v, dict) and v.get("type") == pref_type:
-                        chosen = v
-                        break
-                if chosen is not None:
-                    break
-            if chosen is None:
-                for v in variants:
-                    if isinstance(v, dict) and v.get("type") != "null":
-                        chosen = v
-                        break
-            if isinstance(chosen, dict):
-                for k, val in chosen.items():
-                    if k not in schema or k == "type":
-                        schema[k] = val
-
-    # 2. If type is a list (e.g. ["string", "array"] or ["string", "null"]), pick one string
-    raw_type = schema.get("type")
-    if isinstance(raw_type, list):
-        if "array" in raw_type:
-            schema["type"] = "array"
-        else:
-            non_null = [t for t in raw_type if isinstance(t, str) and t in _VALID_GIGACHAT_TYPES]
-            schema["type"] = non_null[0] if non_null else "string"
-
-    # 3. Ensure type is always a valid single string
-    if schema.get("type") not in _VALID_GIGACHAT_TYPES:
-        if "properties" in schema and isinstance(schema["properties"], dict):
-            schema["type"] = "object"
-        elif "items" in schema:
-            schema["type"] = "array"
-        else:
-            schema["type"] = "string"
-
-    # 4. Normalize object properties and required list
-    if schema["type"] == "object":
-        raw_props = schema.get("properties")
-        if isinstance(raw_props, dict):
-            clean_props: dict[str, Any] = {}
-            for prop_name, prop_val in raw_props.items():
-                if isinstance(prop_val, dict):
-                    clean_props[prop_name] = _normalize_gigachat_json_schema(dict(prop_val))
-                else:
-                    clean_props[prop_name] = {"type": "string"}
-            schema["properties"] = clean_props
-            if isinstance(schema.get("required"), list):
-                schema["required"] = [
-                    r for r in schema["required"] if isinstance(r, str) and r in clean_props
-                ]
-            else:
-                schema.pop("required", None)
-        else:
-            schema["properties"] = {}
-            schema.pop("required", None)
-
-    # 5. Normalize array items
-    if schema["type"] == "array":
-        raw_items = schema.get("items")
-        if isinstance(raw_items, dict):
-            schema["items"] = _normalize_gigachat_json_schema(dict(raw_items))
-        elif isinstance(raw_items, list) and raw_items and isinstance(raw_items[0], dict):
-            schema["items"] = _normalize_gigachat_json_schema(dict(raw_items[0]))
-        else:
-            schema["items"] = {"type": "string"}
-
-    # 6. Strip all unsupported OpenAPI/JSON-Schema keys so GigaChat never returns 422
-    allowed_keys = {"type", "description", "properties", "required", "items", "enum"}
-    for k in list(schema.keys()):
-        if k not in allowed_keys:
-            schema.pop(k, None)
-
-    return schema
-
-
-def _schema_to_openapi(
-    parameters: Any, custom_serializer: Callable[[Any], Any] | None
-) -> dict[str, Any]:
-    """Convert voluptuous/probatio schema to OpenAPI dict across HA 2025.7+ and 2026.9+."""
-    if probatio is not None:
-        return probatio.to_openapi(parameters, custom_serializer=custom_serializer)
-    if voluptuous_openapi is not None:
-        return voluptuous_openapi.convert(
-            parameters, custom_serializer=custom_serializer
-        )
-    return {"type": "object", "properties": {}}
 
 
 def _format_tool(
@@ -213,38 +93,30 @@ def _format_tool(
 ) -> dict[str, Any]:
     """Format tool specification for GigaChat API (`functions` array)."""
     schema: dict[str, Any] = {"type": "object", "properties": {}}
-    if probatio is not None or voluptuous_openapi is not None:
-        try:
-            schema = _schema_to_openapi(tool.parameters, custom_serializer)
-            if not isinstance(schema, dict):
-                schema = {"type": "object", "properties": {}}
-            if "type" not in schema or not isinstance(schema["type"], str):
-                schema["type"] = "object"
-            schema = _normalize_gigachat_json_schema(schema)
-        except Exception as err:  # noqa: BLE001
-            _LOGGER.debug("Failed to convert tool schema for %s: %s", tool.name, err)
-            schema = {"type": "object", "properties": {}}
+    try:
+        raw_schema = schema_to_openapi(tool.parameters, custom_serializer)
+        if isinstance(raw_schema, dict):
+            if "type" not in raw_schema or not isinstance(raw_schema["type"], str):
+                raw_schema["type"] = "object"
+            schema = normalize_gigachat_json_schema(raw_schema)
+    except Exception as err:  # noqa: BLE001
+        _LOGGER.debug("Failed to convert tool schema for %s: %s", tool.name, err)
 
     desc = tool.description or f"Вызов инструмента {tool.name}"
     examples: list[dict[str, Any]] | None = None
     if "GetLiveContext" in tool.name:
         desc = (
-            "ОБЯЗАТЕЛЬНО вызывай эту функцию без аргументов для получения текущих "
-            "показаний всех датчиков (температура, влажность, CO2) и актуального "
-            "состояния устройств умного дома в реальном времени. "
-            f"{desc}"
+            "Получает текущие показания всех датчиков (температура, влажность, CO2) "
+            f"и актуальное состояние устройств умного дома. {desc}"
         )
         examples = [
             {"request": "Какая температура в спальне?", "params": {}},
-            {"request": "Какая температура в зале?", "params": {}},
             {"request": "Включен ли свет на кухне?", "params": {}},
         ]
     elif "HassTurnOn" in tool.name:
         desc = f"Включает устройство, свет, выключатель или сцену в умном доме. {desc}"
     elif "HassTurnOff" in tool.name:
         desc = f"Выключает устройство, свет или выключатель в умном доме. {desc}"
-    elif "GetDateTime" in tool.name:
-        desc = "Возвращает только текущую дату и время (НЕ используй для датчиков или температуры!)."
 
     func_spec: dict[str, Any] = {
         "name": tool.name,
@@ -254,6 +126,22 @@ def _format_tool(
     if include_examples and examples:
         func_spec["few_shot_examples"] = examples
     return func_spec
+
+
+def _extract_tool_result_payload(
+    content: conversation.ToolResultContent,
+    *,
+    compact_live_context: bool,
+) -> dict[str, Any]:
+    """Extract tool result dict compatibly across HA 2025.8+ and 2026.12+."""
+    if compact_live_context and "GetLiveContext" in content.tool_name:
+        return {"status": "ok"}
+    if hasattr(content, "result"):
+        return {
+            "data": content.result.data,
+            "error": content.result.error,
+        }
+    return {"data": getattr(content, "tool_result", {})}
 
 
 def _build_gigachat_messages(
@@ -310,6 +198,7 @@ def _build_gigachat_messages(
                     if state_ids and tc.id in state_ids:
                         assistant_msg["functions_state_id"] = state_ids[tc.id]
                     messages.append(assistant_msg)
+
                     matched_tr = results_by_id.get(tc.id)
                     if matched_tr is None:
                         for tr in tool_results:
@@ -321,16 +210,10 @@ def _build_gigachat_messages(
                                 break
                     if matched_tr is not None:
                         used_ids.add(matched_tr.tool_call_id)
-                        if (
-                            idx < last_user_idx
-                            and "GetLiveContext" in matched_tr.tool_name
-                        ):
-                            res_payload: dict[str, Any] = {"status": "ok"}
-                        else:
-                            res_payload = {
-                                "data": matched_tr.result.data,
-                                "error": matched_tr.result.error,
-                            }
+                        res_payload = _extract_tool_result_payload(
+                            matched_tr,
+                            compact_live_context=idx < last_user_idx,
+                        )
                     else:
                         res_payload = {"status": "ok"}
 
@@ -352,13 +235,10 @@ def _build_gigachat_messages(
             continue
 
         if isinstance(content, conversation.ToolResultContent):
-            if idx < last_user_idx and "GetLiveContext" in content.tool_name:
-                res_payload = {"status": "ok"}
-            else:
-                res_payload = {
-                    "data": content.result.data,
-                    "error": content.result.error,
-                }
+            res_payload = _extract_tool_result_payload(
+                content,
+                compact_live_context=idx < last_user_idx,
+            )
             messages.append(
                 {
                     "role": "function",
@@ -374,11 +254,7 @@ def _build_gigachat_messages(
     if has_tools:
         system_parts.append(_SMART_HOME_SYSTEM_ADDON)
     if system_parts:
-        messages.insert(
-            0,
-            {"role": "system", "content": "\n\n".join(system_parts)},
-        )
-
+        messages.insert(0, {"role": "system", "content": "\n\n".join(system_parts)})
     return messages
 
 
@@ -428,13 +304,10 @@ def _build_openai_messages(
                     {"role": "assistant", "content": content.content or " "}
                 )
         elif isinstance(content, conversation.ToolResultContent):
-            if idx < last_user_idx and "GetLiveContext" in content.tool_name:
-                res_payload: dict[str, Any] = {"status": "ok"}
-            else:
-                res_payload = {
-                    "data": content.result.data,
-                    "error": content.result.error,
-                }
+            res_payload = _extract_tool_result_payload(
+                content,
+                compact_live_context=idx < last_user_idx,
+            )
             messages.append(
                 {
                     "role": "tool",
@@ -444,28 +317,6 @@ def _build_openai_messages(
                 }
             )
     return messages
-
-
-def _format_structured_output_instruction(
-    structure: Any,
-    custom_serializer: Callable[[Any], Any] | None = None,
-) -> str:
-    """Format a voluptuous structure schema into a JSON Schema prompt instruction."""
-    if structure is None or (probatio is None and voluptuous_openapi is None):
-        return ""
-    try:
-        schema = _schema_to_openapi(
-            structure,
-            custom_serializer or llm.selector_serializer,
-        )
-        norm_schema = _normalize_gigachat_json_schema(schema)
-        return (
-            "\n\nВерни ответ СТРОГО в формате валидного JSON без Markdown-блоков "
-            f"согласно этой JSON Schema:\n{json_dumps(norm_schema)}"
-        )
-    except Exception as err:  # noqa: BLE001
-        _LOGGER.debug("Failed to build structure JSON schema: %s", err)
-        return ""
 
 
 def _compact_sber_messages(
@@ -484,7 +335,7 @@ def _compact_sber_messages(
                     f"{base_part[:keep_base]}\n...[список сокращён]..."
                     f"{_SMART_HOME_SYSTEM_ADDON}{addon_part[:200]}"
                 )
-            elif role == "function":
+            elif role in ("function", "tool"):
                 trimmed = (
                     f"{content[: max_chars - 120]}... [данные сокращены из-за лимита токенов]"
                 )
@@ -496,58 +347,11 @@ def _compact_sber_messages(
     return compacted
 
 
-def _estimate_gigachat_cost_rub(
-    model_name: str,
-    total_tokens: int,
-    input_tokens: int = 0,
-    output_tokens: int = 0,
-) -> float:
-    """Estimate request cost in RUB based on Cloud.ru or Sber Studio pricing."""
-    in_tok = input_tokens or total_tokens
-    out_tok = output_tokens
-    m_lower = model_name.lower()
-    if "/" in model_name:
-        if "3-10b" in m_lower:
-            return (in_tok * 12.2 + out_tok * 12.2) / 1_000_000.0
-        if "3-pro" in m_lower:
-            return (in_tok * 73.03 + out_tok * 176.39) / 1_000_000.0
-        if "3.5-432b" in m_lower:
-            return (in_tok * 96.22 + out_tok * 288.60) / 1_000_000.0
-        if "2-max" in m_lower:
-            return total_tokens * 569.34 / 1_000_000.0
-        if "qwen3.6-35b" in m_lower:
-            return (in_tok * 219.6 + out_tok * 329.4) / 1_000_000.0
-        if "qwen3.5-397b" in m_lower:
-            return (in_tok * 915.0 + out_tok * 1085.8) / 1_000_000.0
-        if "kimi-k2.6" in m_lower:
-            return (in_tok * 175.68 + out_tok * 725.9) / 1_000_000.0
-        if "deepseek-ocr-2" in m_lower:
-            return (in_tok * 54.9 + out_tok * 61.0) / 1_000_000.0
-        if "deepseek-v4-pro" in m_lower:
-            return (in_tok * 183.0 + out_tok * 732.0) / 1_000_000.0
-        if "glm-5.1" in m_lower:
-            return (in_tok * 198.86 + out_tok * 829.6) / 1_000_000.0
-        if "minimax-m3" in m_lower:
-            return (in_tok * 240.22 + out_tok * 1008.85) / 1_000_000.0
-        if "gpt-oss-120b" in m_lower:
-            return (in_tok * 15.86 + out_tok * 61.0) / 1_000_000.0
-        if "qwen3-coder-next" in m_lower:
-            return (in_tok * 122.0 + out_tok * 244.0) / 1_000_000.0
-        return total_tokens * 100.0 / 1_000_000.0
-
-    if "ultra" in m_lower:
-        rate_per_1k = 0.0
-    elif "max" in m_lower:
-        rate_per_1k = 0.65
-    elif "pro" in m_lower:
-        rate_per_1k = 0.50
-    else:
-        rate_per_1k = 0.065
-    return total_tokens * rate_per_1k / 1000.0
-
-
 class GigaChatBaseLLMEntity(Entity):
     """Sber GigaChat AI base entity."""
+
+    _attr_has_entity_name = True
+    _attr_name = None
 
     def __init__(
         self,
@@ -561,17 +365,19 @@ class GigaChatBaseLLMEntity(Entity):
         self._subentry_id = subentry.subentry_id
         self._functions_state_ids: dict[str, str] = {}
         self._cloud_ru_exhausted: bool = False
+        self._local_tokens: dict[str, dict[str, Any]] = {}
+        self._local_balance: dict[str, Any] = {}
 
-        raw_cloud = _clean_auth_key(str(entry.data.get(CONF_CLOUD_RU_API_KEY, "")))
-        raw_auth = _clean_auth_key(str(entry.data.get(CONF_AUTH_KEY, "")))
-        raw_speech = _clean_auth_key(str(entry.data.get(CONF_SPEECH_AUTH_KEY, "")))
+        raw_cloud = clean_auth_key(str(entry.data.get(CONF_CLOUD_RU_API_KEY, "")))
+        raw_auth = clean_auth_key(str(entry.data.get(CONF_AUTH_KEY, "")))
+        raw_speech = clean_auth_key(str(entry.data.get(CONF_SPEECH_AUTH_KEY, "")))
 
         self.cloud_ru_api_key = raw_cloud
         self.auth_key = raw_auth
         self.speech_auth_key = ""
         self.has_separate_speech_key = False
 
-        if raw_speech and _is_sber_studio_base64_key(raw_speech):
+        if raw_speech and is_sber_studio_base64_key(raw_speech):
             self.speech_auth_key = raw_speech
             self.has_separate_speech_key = True
 
@@ -582,16 +388,16 @@ class GigaChatBaseLLMEntity(Entity):
         self.verify_ssl = bool(entry.data.get(CONF_VERIFY_SSL, DEFAULT_VERIFY_SSL))
         rec_model = get_recommended_model(entry.data, subentry.subentry_type)
         self.default_model = rec_model or default_model
-        self._attr_name = subentry.title
         self._attr_unique_id = subentry.subentry_id
 
         if subentry.subentry_type in (
-            "conversation",
-            "ai_task_data",
-            "ai_task_image",
+            SUBENTRY_TYPE_CONVERSATION,
+            SUBENTRY_TYPE_AI_TASK_DATA,
+            SUBENTRY_TYPE_AI_TASK_IMAGE,
+            SUBENTRY_TYPE_AI_TASK_EVALUATE,
         ) and subentry.data.get(CONF_RECOMMENDED, True):
             model = self.default_model
-        elif subentry.subentry_type == "ai_task_image":
+        elif subentry.subentry_type == SUBENTRY_TYPE_AI_TASK_IMAGE:
             model = subentry.data.get(CONF_IMAGE_MODEL) or self.default_model
         else:
             model = (
@@ -641,6 +447,20 @@ class GigaChatBaseLLMEntity(Entity):
         )
         return _LEGACY_MODEL_MAP.get(raw, raw)
 
+    def _get_token_store(self) -> dict[str, dict[str, Any]]:
+        """Return runtime OAuth token cache."""
+        rt = getattr(self.entry, "runtime_data", None)
+        if rt is not None and hasattr(rt, "tokens"):
+            return rt.tokens
+        return self._local_tokens
+
+    def _get_balance_store(self) -> dict[str, Any]:
+        """Return runtime Sber balance cache."""
+        rt = getattr(self.entry, "runtime_data", None)
+        if rt is not None and hasattr(rt, "sber_balance"):
+            return rt.sber_balance
+        return self._local_balance
+
     async def async_get_access_token(
         self, is_speech: bool = False, force_refresh: bool = False
     ) -> str:
@@ -648,11 +468,7 @@ class GigaChatBaseLLMEntity(Entity):
         key = self.speech_auth_key if is_speech else self.auth_key
         scope = self.speech_scope if is_speech else self.scope
         cache_key = f"{key[:16]}:{scope}"
-
-        token_store: dict[str, dict[str, Any]] = {}
-        if self.hass is not None:
-            domain_data = self.hass.data.setdefault(DOMAIN, {})
-            token_store = domain_data.setdefault("_tokens", {})
+        token_store = self._get_token_store()
 
         now = time.time()
         if not force_refresh and cache_key in token_store:
@@ -689,13 +505,20 @@ class GigaChatBaseLLMEntity(Entity):
                         err_text,
                     )
                     raise HomeAssistantError(
-                        f"Ошибка авторизации Sber OAuth ({resp.status}): {err_text}"
+                        translation_domain=DOMAIN,
+                        translation_key="api_error",
+                        translation_placeholders={
+                            "details": f"Sber OAuth ({resp.status}): {err_text[:200]}"
+                        },
                     )
 
                 res_json = await resp.json()
                 access_token = res_json.get("access_token")
                 if not access_token:
-                    raise HomeAssistantError("Sber OAuth не вернул access_token")
+                    raise HomeAssistantError(
+                        translation_domain=DOMAIN,
+                        translation_key="empty_response",
+                    )
 
                 raw_exp = float(res_json.get("expires_at", 0) or 0)
                 if raw_exp > 1e11:
@@ -715,7 +538,9 @@ class GigaChatBaseLLMEntity(Entity):
         except (aiohttp.ClientError, asyncio.TimeoutError) as err:
             _LOGGER.error("Error connecting to Sber OAuth: %s", err)
             raise HomeAssistantError(
-                f"Ошибка соединения с Sber OAuth: {err}"
+                translation_domain=DOMAIN,
+                translation_key="connection_error",
+                translation_placeholders={"details": str(err)},
             ) from err
 
     async def async_get_sber_balance(self, token: str) -> dict[str, int]:
@@ -723,15 +548,12 @@ class GigaChatBaseLLMEntity(Entity):
         if not self.auth_key or not token:
             return {}
         now = time.time()
-        balance_store: dict[str, Any] = {}
-        if self.hass is not None:
-            domain_data = self.hass.data.setdefault(DOMAIN, {})
-            balance_store = domain_data.setdefault("_sber_balance", {})
-            if (
-                balance_store.get("data")
-                and float(balance_store.get("expires_at", 0)) > now
-            ):
-                return dict(balance_store["data"])
+        balance_store = self._get_balance_store()
+        if (
+            balance_store.get("data")
+            and float(balance_store.get("expires_at", 0)) > now
+        ):
+            return dict(balance_store["data"])
 
         try:
             session = self._get_http_session(use_sber_ssl=True)
@@ -751,7 +573,7 @@ class GigaChatBaseLLMEntity(Entity):
                     for item in items:
                         if isinstance(item, dict) and item.get("usage"):
                             result[str(item["usage"])] = int(item.get("value", 0) or 0)
-                    if self.hass is not None and result:
+                    if result:
                         balance_store["data"] = result
                         balance_store["expires_at"] = now + 300
                     return result
@@ -765,7 +587,6 @@ class GigaChatBaseLLMEntity(Entity):
         model_name: str,
         temperature: float,
         max_tokens: int,
-        is_recommended: bool,
         tools: list[dict[str, Any]] | None,
         structure_instruction: str | None,
     ) -> None:
@@ -775,13 +596,13 @@ class GigaChatBaseLLMEntity(Entity):
         )
         cloud_model = (
             model_name
-            if ("/" in model_name and "ocr" not in model_name.lower())
-            else "GigaChat/GigaChat-3-Pro"
+            if "/" in model_name
+            else DEFAULT_CLOUD_RU_CHAT_MODEL
         )
         candidates = [cloud_model]
         if self.auto_fallback:
             for fb in (
-                "GigaChat/GigaChat-3-Pro",
+                DEFAULT_CLOUD_RU_CHAT_MODEL,
                 "ai-sage/GigaChat3-10B-A1.8B",
                 "ai-sage/GigaChat3.5-432B-A28B-Reasoning",
             ):
@@ -795,9 +616,11 @@ class GigaChatBaseLLMEntity(Entity):
         }
 
         called_in_turn: set[str] = set()
+
         for _iteration in range(MAX_TOOL_ITERATIONS):
             messages = _build_openai_messages(
-                chat_log.content, has_tools=bool(openai_tools)
+                chat_log.content,
+                has_tools=bool(chat_log.llm_api),
             )
             if structure_instruction and messages:
                 messages[-1] = {
@@ -812,119 +635,128 @@ class GigaChatBaseLLMEntity(Entity):
 
             try:
                 session = self._get_http_session(use_sber_ssl=False)
-                if True:
-                    for candidate in candidates:
-                        payload: dict[str, Any] = {
-                            "model": candidate,
-                            "messages": messages,
-                            "temperature": temperature,
-                            "max_tokens": max_tokens,
-                            "stream": False,
-                        }
-                        if openai_tools:
-                            payload["tools"] = openai_tools
-                            payload["tool_choice"] = "auto"
+                for candidate in candidates:
+                    payload: dict[str, Any] = {
+                        "model": candidate,
+                        "messages": messages,
+                        "temperature": temperature,
+                        "max_tokens": max_tokens,
+                        "stream": False,
+                    }
+                    if openai_tools:
+                        payload["tools"] = openai_tools
+                        payload["tool_choice"] = "auto"
 
-                        async with session.post(
-                            f"{CLOUD_RU_BASE_URL}/chat/completions",
-                            headers=headers,
-                            json=payload,
-                            timeout=aiohttp.ClientTimeout(total=60),
-                        ) as resp:
-                            if resp.status == 200:
-                                res_data = await resp.json()
-                                used_model = candidate
-                                break
-                            last_status = resp.status
-                            last_err = await resp.text()
-                            if last_status not in (402, 404, 422):
-                                break
+                    async with session.post(
+                        f"{CLOUD_RU_BASE_URL}/chat/completions",
+                        headers=headers,
+                        json=payload,
+                        timeout=aiohttp.ClientTimeout(total=60),
+                    ) as resp:
+                        if resp.status == 200:
+                            res_data = await resp.json()
+                            used_model = candidate
+                            break
+                        last_status = resp.status
+                        last_err = await resp.text()
+                        if last_status not in (402, 404, 422):
+                            break
 
-                    if res_data is None:
-                        raise HomeAssistantError(
-                            f"Ошибка API Cloud.ru Foundation Models ({last_status}): {last_err}"
-                        )
-
-                    choices = res_data.get("choices", [])
-                    if not choices:
-                        raise HomeAssistantError(
-                            "Пустой ответ от Cloud.ru Foundation Models"
-                        )
-
-                    usage = res_data.get("usage", {})
-                    in_tokens = int(usage.get("prompt_tokens", 0) or 0)
-                    out_tokens = int(usage.get("completion_tokens", 0) or 0)
-                    tot_tokens = int(
-                        usage.get("total_tokens", 0) or (in_tokens + out_tokens)
+                if res_data is None:
+                    raise HomeAssistantError(
+                        translation_domain=DOMAIN,
+                        translation_key="api_error",
+                        translation_placeholders={
+                            "details": f"Cloud.ru ({last_status}): {last_err[:200]}"
+                        },
                     )
-                    cost_rub = _estimate_gigachat_cost_rub(
-                        used_model, tot_tokens, in_tokens, out_tokens
-                    )
-                    if self.hass is not None:
-                        async_dispatcher_send(
-                            self.hass,
-                            f"{DOMAIN}_usage_{self.subentry.subentry_id}",
-                            {
-                                "tokens": tot_tokens,
-                                "input_tokens": in_tokens,
-                                "output_tokens": out_tokens,
-                                "cost_rub": cost_rub,
-                                "model": used_model,
-                            },
-                        )
 
-                    message = choices[0].get("message", {})
-                    tool_calls: list[llm.ToolInput] = []
-                    for tc in message.get("tool_calls") or []:
-                        fn = tc.get("function") or {}
-                        raw_args = fn.get("arguments", {})
-                        if isinstance(raw_args, str):
-                            try:
-                                parsed = (
-                                    json_loads(raw_args) if raw_args.strip() else {}
-                                )
-                                t_args = parsed if isinstance(parsed, dict) else {}
-                            except Exception:  # noqa: BLE001
-                                t_args = {}
-                        elif isinstance(raw_args, dict):
-                            t_args = raw_args
-                        else:
+                choices = res_data.get("choices") or []
+                if not choices:
+                    raise HomeAssistantError(
+                        translation_domain=DOMAIN,
+                        translation_key="empty_response",
+                    )
+
+                usage = res_data.get("usage") or {}
+                in_tokens = int(usage.get("prompt_tokens", 0) or 0)
+                out_tokens = int(usage.get("completion_tokens", 0) or 0)
+                tot_tokens = int(
+                    usage.get("total_tokens", 0) or (in_tokens + out_tokens)
+                )
+                cost_rub = estimate_gigachat_cost_rub(
+                    used_model, tot_tokens, in_tokens, out_tokens
+                )
+                if self.hass is not None:
+                    async_dispatcher_send(
+                        self.hass,
+                        f"{DOMAIN}_usage_{self.subentry.subentry_id}",
+                        {
+                            "tokens": tot_tokens,
+                            "input_tokens": in_tokens,
+                            "output_tokens": out_tokens,
+                            "cost_rub": cost_rub,
+                            "model": used_model,
+                        },
+                    )
+
+                message = choices[0].get("message") or {}
+                ha_tool_calls: list[llm.ToolInput] = []
+
+                for idx_tc, tc in enumerate(message.get("tool_calls") or []):
+                    fn = tc.get("function") or {}
+                    raw_args = fn.get("arguments", {})
+                    if isinstance(raw_args, str):
+                        try:
+                            parsed = json_loads(raw_args) if raw_args.strip() else {}
+                            t_args = parsed if isinstance(parsed, dict) else {}
+                        except Exception:  # noqa: BLE001
                             t_args = {}
-                        if fn_name := fn.get("name"):
-                            sig = f"{fn_name}:{json_dumps(t_args)}"
-                            if sig in called_in_turn:
-                                continue
-                            called_in_turn.add(sig)
-                            tool_calls.append(
-                                llm.ToolInput(
-                                    id=tc.get("id"),
-                                    tool_name=str(fn_name),
-                                    tool_args=t_args,
-                                )
-                            )
+                    elif isinstance(raw_args, dict):
+                        t_args = raw_args
+                    else:
+                        t_args = {}
 
-                    assistant_content = conversation.AssistantContent(
-                        agent_id=self.entity_id,
-                        content=message.get("content") or None,
-                        tool_calls=tool_calls or None,
-                    )
-                    _LOGGER.info(
-                        "Cloud.ru LLM [%s] tokens=%s tool_calls=%s text=%s",
-                        used_model,
-                        tot_tokens,
-                        [tc.tool_name for tc in tool_calls],
-                        (message.get("content") or "")[:120],
-                    )
-                    async for _ in chat_log.async_add_assistant_content(
-                        assistant_content
-                    ):
-                        pass
+                    fn_name = str(fn.get("name") or "")
+                    if not fn_name:
+                        continue
+                    sig = f"{fn_name}:{json_dumps(t_args)}"
+                    if sig in called_in_turn:
+                        continue
+                    called_in_turn.add(sig)
+                    call_id = str(tc.get("id") or f"call_{idx_tc}_{fn_name}")
+
+                    if chat_log.llm_api is not None:
+                        ha_tool_calls.append(
+                            llm.ToolInput(
+                                id=call_id,
+                                tool_name=fn_name,
+                                tool_args=t_args,
+                            )
+                        )
+
+                assistant_content = conversation.AssistantContent(
+                    agent_id=self.entity_id,
+                    content=message.get("content") or None,
+                    tool_calls=ha_tool_calls or None,
+                )
+                _LOGGER.info(
+                    "Cloud.ru LLM [%s] tokens=%s tool_calls=%s text=%s",
+                    used_model,
+                    tot_tokens,
+                    [tc.tool_name for tc in ha_tool_calls],
+                    (message.get("content") or "")[:120],
+                )
+                async for _ in chat_log.async_add_assistant_content(assistant_content):
+                    pass
 
             except HomeAssistantError:
                 raise
             except (aiohttp.ClientError, asyncio.TimeoutError) as err:
                 raise HomeAssistantError(
-                    f"Ошибка соединения с Cloud.ru Foundation Models: {err}"
+                    translation_domain=DOMAIN,
+                    translation_key="connection_error",
+                    translation_placeholders={"details": str(err)},
                 ) from err
 
             if not chat_log.unresponded_tool_results:
@@ -935,14 +767,15 @@ class GigaChatBaseLLMEntity(Entity):
         chat_log: conversation.ChatLog,
         structure: Any | None = None,
     ) -> None:
-        """Generate an answer for the chat log using GigaChat API."""
+        """Generate an answer for the chat log using Cloud.ru or Sber Studio GigaChat API."""
         options = self.subentry.data
         is_recommended = bool(options.get(CONF_RECOMMENDED, True))
+
         if is_recommended:
             model_name = (
                 DEFAULT_SBER_STUDIO_CHAT_MODEL
                 if self.auth_key
-                else "GigaChat/GigaChat-3-Pro"
+                else DEFAULT_CLOUD_RU_CHAT_MODEL
             )
             temperature = float(RECOMMENDED_TEMPERATURE)
             max_tokens = int(RECOMMENDED_MAX_TOKENS)
@@ -952,27 +785,32 @@ class GigaChatBaseLLMEntity(Entity):
             temperature = float(options.get(CONF_TEMPERATURE, RECOMMENDED_TEMPERATURE))
             max_tokens = int(options.get(CONF_MAX_TOKENS, RECOMMENDED_MAX_TOKENS))
 
-        tools: list[dict[str, Any]] | None = None
         use_cloud_ru = bool(
             self.cloud_ru_api_key
             and not self._cloud_ru_exhausted
             and ("/" in model_name or not self.auth_key)
         )
-        if chat_log.llm_api:
-            tools = [
+
+        def _build_tools(include_examples: bool) -> list[dict[str, Any]] | None:
+            if not chat_log.llm_api:
+                return None
+            items = [
                 _format_tool(
                     tool,
                     chat_log.llm_api.custom_serializer,
-                    include_examples=not use_cloud_ru,
+                    include_examples=include_examples,
                 )
                 for tool in chat_log.llm_api.tools
                 if "GetDateTime" not in tool.name
             ]
+            return items or None
+
+        tools = _build_tools(include_examples=not use_cloud_ru)
 
         structure_instruction: str | None = None
         if structure is not None:
             structure_instruction = (
-                _format_structured_output_instruction(
+                format_structured_output_instruction(
                     structure,
                     chat_log.llm_api.custom_serializer if chat_log.llm_api else None,
                 )
@@ -986,36 +824,26 @@ class GigaChatBaseLLMEntity(Entity):
                     model_name,
                     temperature,
                     max_tokens,
-                    is_recommended,
                     tools,
                     structure_instruction,
                 )
                 return
             except HomeAssistantError as err:
-                if "402" in str(err) or "Not enough money" in str(err):
+                err_str = str(err)
+                if "402" in err_str or "Not enough money" in err_str:
                     self._cloud_ru_exhausted = True
                 if self.auth_key and self.auto_fallback:
                     _LOGGER.warning(
                         "Cloud.ru request for model %s failed (%s); "
-                        "automatically falling back to Sber Studio key",
+                        "falling back to Sber Studio key",
                         model_name,
                         err,
                     )
-                    if chat_log.llm_api:
-                        tools = [
-                            _format_tool(
-                                tool,
-                                chat_log.llm_api.custom_serializer,
-                                include_examples=True,
-                            )
-                            for tool in chat_log.llm_api.tools
-                            if "GetDateTime" not in tool.name
-                        ]
-                elif "402" in str(err) or "Not enough money" in str(err):
+                    tools = _build_tools(include_examples=True)
+                elif "402" in err_str or "Not enough money" in err_str:
                     raise HomeAssistantError(
-                        "Недостаточно средств на балансе Cloud.ru (402 Not enough money). "
-                        "Пополните баланс в консоли Cloud.ru "
-                        "или добавьте Ключ авторизации Sber Studio в настройках интеграции."
+                        translation_domain=DOMAIN,
+                        translation_key="insufficient_balance",
                     ) from err
                 else:
                     raise
@@ -1026,10 +854,11 @@ class GigaChatBaseLLMEntity(Entity):
 
         called_in_turn: set[str] = set()
         force_no_tools = False
+
         for _iteration in range(MAX_TOOL_ITERATIONS):
             messages = _build_gigachat_messages(
                 chat_log.content,
-                has_tools=bool(tools),
+                has_tools=bool(chat_log.llm_api),
                 state_ids=self._functions_state_ids,
             )
             if structure_instruction and messages:
@@ -1141,27 +970,16 @@ class GigaChatBaseLLMEntity(Entity):
                                             is_speech=False, force_refresh=True
                                         )
                                         continue
-
                                     if resp.status == 200:
                                         res_data = await resp.json()
                                         used_model = candidate
-                                        if candidate != model_name:
-                                            _LOGGER.warning(
-                                                "Selected model %s was unavailable (%s); "
-                                                "automatically used fallback model %s",
-                                                model_name,
-                                                last_status,
-                                                used_model,
-                                            )
                                         break
-
                                     last_status = resp.status
                                     last_err = await resp.text()
                                     break
 
                             if res_data is not None or last_status != 404:
                                 break
-
                         if res_data is not None:
                             break
                         if last_status not in (402, 404, 413, 422):
@@ -1173,24 +991,29 @@ class GigaChatBaseLLMEntity(Entity):
                         break
 
                 if res_data is None:
-                    _LOGGER.error(
-                        "GigaChat API error %s: %s", last_status, last_err
-                    )
+                    _LOGGER.error("GigaChat API error %s: %s", last_status, last_err)
                     raise HomeAssistantError(
-                        f"Ошибка API GigaChat ({last_status}): {last_err}"
+                        translation_domain=DOMAIN,
+                        translation_key="api_error",
+                        translation_placeholders={
+                            "details": f"GigaChat ({last_status}): {last_err[:200]}"
+                        },
                     )
 
-                choices = res_data.get("choices", [])
+                choices = res_data.get("choices") or []
                 if not choices:
-                    raise HomeAssistantError("Пустой ответ от GigaChat")
+                    raise HomeAssistantError(
+                        translation_domain=DOMAIN,
+                        translation_key="empty_response",
+                    )
 
-                usage = res_data.get("usage", {})
+                usage = res_data.get("usage") or {}
                 in_tokens = int(usage.get("prompt_tokens", 0) or 0) + int(
                     usage.get("precached_prompt_tokens", 0) or 0
                 )
                 out_tokens = int(usage.get("completion_tokens", 0) or 0)
                 tot_tokens = in_tokens + out_tokens
-                cost_rub = _estimate_gigachat_cost_rub(used_model, tot_tokens)
+                cost_rub = estimate_gigachat_cost_rub(used_model, tot_tokens)
                 if self.hass is not None:
                     usage_event: dict[str, Any] = {
                         "tokens": tot_tokens,
@@ -1207,12 +1030,11 @@ class GigaChatBaseLLMEntity(Entity):
                         usage_event,
                     )
 
-                message = choices[0].get("message", {})
+                message = choices[0].get("message") or {}
                 state_id = message.get("functions_state_id")
                 tool_calls: list[llm.ToolInput] = []
-                if not force_no_tools and (
-                    func_call := message.get("function_call")
-                ):
+
+                if not force_no_tools and (func_call := message.get("function_call")):
                     raw_args = func_call.get("arguments", {})
                     if isinstance(raw_args, str):
                         try:
@@ -1220,9 +1042,7 @@ class GigaChatBaseLLMEntity(Entity):
                                 json_loads(raw_args) if raw_args.strip() else {}
                             )
                             tool_args = (
-                                parsed_args
-                                if isinstance(parsed_args, dict)
-                                else {}
+                                parsed_args if isinstance(parsed_args, dict) else {}
                             )
                         except Exception:  # noqa: BLE001
                             tool_args = {}
@@ -1231,19 +1051,21 @@ class GigaChatBaseLLMEntity(Entity):
                     else:
                         tool_args = {}
 
-                    if func_name := func_call.get("name"):
+                    if func_name := str(func_call.get("name") or ""):
                         sig = f"{func_name}:{json_dumps(tool_args)}"
                         if sig in called_in_turn:
                             force_no_tools = True
                             continue
                         called_in_turn.add(sig)
-                        ti = llm.ToolInput(
-                            tool_name=str(func_name),
-                            tool_args=tool_args,
-                        )
-                        if state_id:
-                            self._functions_state_ids[ti.id] = str(state_id)
-                        tool_calls.append(ti)
+
+                        if chat_log.llm_api is not None:
+                            ti = llm.ToolInput(
+                                tool_name=func_name,
+                                tool_args=tool_args,
+                            )
+                            if state_id:
+                                self._functions_state_ids[ti.id] = str(state_id)
+                            tool_calls.append(ti)
 
                 assistant_content = conversation.AssistantContent(
                     agent_id=self.entity_id,
@@ -1257,9 +1079,7 @@ class GigaChatBaseLLMEntity(Entity):
                     [tc.tool_name for tc in tool_calls],
                     (message.get("content") or "")[:120],
                 )
-                async for _ in chat_log.async_add_assistant_content(
-                    assistant_content
-                ):
+                async for _ in chat_log.async_add_assistant_content(assistant_content):
                     pass
 
             except HomeAssistantError:
@@ -1267,11 +1087,18 @@ class GigaChatBaseLLMEntity(Entity):
             except (aiohttp.ClientError, asyncio.TimeoutError) as err:
                 _LOGGER.error("Error communicating with GigaChat API: %s", err)
                 raise HomeAssistantError(
-                    f"Ошибка соединения с GigaChat API: {err}"
+                    translation_domain=DOMAIN,
+                    translation_key="connection_error",
+                    translation_placeholders={"details": str(err)},
                 ) from err
 
             if not chat_log.unresponded_tool_results:
                 break
+
+
+
+
+
 
 
 

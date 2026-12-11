@@ -1,5 +1,8 @@
 """Constants for the Sber GigaChat AI integration."""
 
+from __future__ import annotations
+
+from collections.abc import Mapping
 from typing import Any
 
 from homeassistant.const import CONF_LLM_HASS_API, CONF_PROMPT, Platform
@@ -27,12 +30,20 @@ CONF_TTS_VOICE = "tts_voice"
 CONF_STT_MODEL = "stt_model"
 CONF_STT_LANGUAGE = "stt_language"
 
+SUBENTRY_TYPE_CONVERSATION = "conversation"
+SUBENTRY_TYPE_STT = "stt"
+SUBENTRY_TYPE_TTS = "tts"
+SUBENTRY_TYPE_AI_TASK_DATA = "ai_task_data"
+SUBENTRY_TYPE_AI_TASK_IMAGE = "ai_task_image"
+SUBENTRY_TYPE_AI_TASK_EVALUATE = "ai_task_evaluate"
+
 DEFAULT_TITLE = "Sber GigaChat AI"
 DEFAULT_CONVERSATION_NAME = "GigaChat Conversation"
 DEFAULT_STT_NAME = "SaluteSpeech STT"
 DEFAULT_TTS_NAME = "SaluteSpeech TTS"
 DEFAULT_AI_TASK_NAME = "GigaChat AI Task"
 DEFAULT_AI_TASK_IMAGE_NAME = "GigaChat AI Task image"
+DEFAULT_AI_TASK_EVALUATE_NAME = "GigaChat AI Task evaluate"
 
 DEFAULT_SCOPE = "GIGACHAT_API_PERS"
 DEFAULT_SPEECH_SCOPE = "SALUTE_SPEECH_PERS"
@@ -44,39 +55,27 @@ GIGACHAT_SCOPES = [
     "GIGACHAT_API_CORP",
 ]
 
-GIGACHAT_SCOPE_LABELS: dict[str, str] = {
-    "GIGACHAT_API_PERS": "GIGACHAT_API_PERS (Физические лица)",
-    "GIGACHAT_API_B2B": "GIGACHAT_API_B2B (ИП и юрлица — платные пакеты)",
-    "GIGACHAT_API_CORP": "GIGACHAT_API_CORP (ИП и юрлица — pay-as-you-go)",
-}
-
 SALUTE_SPEECH_SCOPES = [
     "SALUTE_SPEECH_PERS",
     "SALUTE_SPEECH_CORP",
     "SALUTE_SPEECH_B2B",
 ]
 
-SALUTE_SPEECH_SCOPE_LABELS: dict[str, str] = {
-    "SALUTE_SPEECH_PERS": "SALUTE_SPEECH_PERS (Физические лица)",
-    "SALUTE_SPEECH_CORP": "SALUTE_SPEECH_CORP (Корпоративный)",
-    "SALUTE_SPEECH_B2B": "SALUTE_SPEECH_B2B (Пакетный B2B)",
-}
-
 DEFAULT_PROMPT = (
-    "Ты голосовой помощник для умного дома Home Assistant.\n"
-    "Отвечай просто, кратко и по делу обычным текстом на русском языке.\n"
-    "ВАЖНО: В системном промпте перечислены только названия устройств без их текущих значений. "
-    "При ЛЮБОМ вопросе о температуре, влажности, состоянии датчиков или устройств "
-    "ОБЯЗАТЕЛЬНО сначала вызови инструмент GetLiveContext (или homeassistant__GetLiveContext) "
-    "и назови точное значение из ответа инструмента. Никогда не отвечай просто названием датчика!\n"
-    "Для включения и выключения устройств обязательно вызывай инструменты HassTurnOn / HassTurnOff."
+    "Ты голосовой помощник умного дома Home Assistant.\n"
+    "Отвечай коротко, естественно и по делу обычным текстом на русском языке.\n"
+    "В системном списке устройств нет текущих показаний: при любом вопросе "
+    "о температуре, влажности или состоянии датчиков сначала вызови "
+    "GetLiveContext (или homeassistant__GetLiveContext) и назови точное значение.\n"
+    "Для управления светом и техникой вызывай инструменты HassTurnOn / HassTurnOff."
 )
 
 DEFAULT_CHAT_MODEL = "GigaChat-2-Pro"
 DEFAULT_SBER_STUDIO_CHAT_MODEL = "GigaChat-2-Pro"
+DEFAULT_CLOUD_RU_CHAT_MODEL = "GigaChat/GigaChat-3-Pro"
 DEFAULT_IMAGE_MODEL = "GigaChat-2"
 DEFAULT_VISION_MODEL = "Qwen/Qwen3.6-35B-A3B"
-DEFAULT_SBER_VISION_MODEL = "GigaChat-2-Pro"
+DEFAULT_SBER_VISION_MODEL = "GigaChat-2-Max"
 DEFAULT_STT_MODEL = "GigaChat/GigaASR"
 DEFAULT_STT_LANGUAGE = "ru-RU"
 DEFAULT_TTS_MODEL = "GigaChat/SaluteSpeech"
@@ -84,6 +83,8 @@ DEFAULT_TTS_VOICE = "Bab-Freespeech"
 
 RECOMMENDED_TEMPERATURE = 0.3
 RECOMMENDED_MAX_TOKENS = 2000
+RECOMMENDED_EVALUATE_TEMPERATURE = 0.0
+RECOMMENDED_EVALUATE_MAX_TOKENS = 8000
 
 CHAT_MODELS = [
     "GigaChat-2-Pro",
@@ -98,7 +99,6 @@ CHAT_MODELS = [
     "Qwen/Qwen3.5-397B-A17B",
     "moonshotai/Kimi-K2.6",
     "MiniMaxAI/MiniMax-M3",
-    "deepseek-ai/DeepSeek-OCR-2",
     "deepseek-ai/DeepSeek-V4-Pro",
     "zai-org/GLM-5.1",
     "openai/gpt-oss-120b",
@@ -106,23 +106,22 @@ CHAT_MODELS = [
 ]
 
 CHAT_MODEL_LABELS: dict[str, str] = {
-    "GigaChat/GigaChat-3-Pro": "GigaChat 3 Pro [Cloud.ru] (73 / 176 ₽ за 1M — рекомендуется для УД)",
-    "ai-sage/GigaChat3.5-432B-A28B-Reasoning": "GigaChat 3.5 432B Reasoning [Cloud.ru] (96 / 288 ₽ за 1M — флагман)",
-    "ai-sage/GigaChat3-10B-A1.8B": "GigaChat 3 10B [Cloud.ru] (12.2 ₽ за 1M — сверхбыстрая и дешёвая)",
-    "Qwen/Qwen3.6-35B-A3B": "Qwen 3.6 35B Vision [Cloud.ru] (220 / 329 ₽ за 1M — Vision и УД)",
-    "Qwen/Qwen3.5-397B-A17B": "Qwen 3.5 397B Vision [Cloud.ru] (915 / 1086 ₽ за 1M — анализ камер и УД)",
-    "moonshotai/Kimi-K2.6": "Kimi K2.6 Vision [Cloud.ru] (176 / 726 ₽ за 1M — анализ камер и УД)",
-    "MiniMaxAI/MiniMax-M3": "MiniMax M3 Vision [Cloud.ru] (240 / 1009 ₽ за 1M — анализ камер и УД)",
-    "deepseek-ai/DeepSeek-OCR-2": "DeepSeek OCR 2 [Cloud.ru] (55 / 61 ₽ за 1M — OCR документов, чеков и счётчиков)",
-    "deepseek-ai/DeepSeek-V4-Pro": "DeepSeek V4 Pro [Cloud.ru] (183 / 732 ₽ за 1M — Function Calling)",
-    "zai-org/GLM-5.1": "GLM 5.1 [Cloud.ru] (199 / 830 ₽ за 1M — 1M контекст)",
-    "openai/gpt-oss-120b": "GPT OSS 120B [Cloud.ru] (15.9 / 61 ₽ за 1M — дешёвая с Function Calling)",
-    "Qwen/Qwen3-Coder-Next": "Qwen 3 Coder Next [Cloud.ru] (122 / 244 ₽ за 1M)",
-    "GigaChat-3-Ultra": "GigaChat 3 Ultra [Sber Studio] (Freemium 50M — модель для УД)",
-    "GigaChat-2-Pro": "GigaChat 2 Pro [Sber Studio] (0.50 ₽ / 1K, Freemium 40M — УД и Vision)",
-    "GigaChat-2-Max": "GigaChat 2 Max [Sber Studio] (0.65 ₽ / 1K, Freemium 25M — макс. точность и Vision)",
-    "GigaChat-2": "GigaChat 2 Lite [Sber Studio] (0.065 ₽ / 1K, Freemium 250M)",
-    "GigaChat": "GigaChat Lite [Sber Studio] (0.065 ₽ / 1K, Freemium 250M)",
+    "GigaChat/GigaChat-3-Pro": "GigaChat 3 Pro [Cloud.ru]",
+    "ai-sage/GigaChat3.5-432B-A28B-Reasoning": "GigaChat 3.5 432B Reasoning [Cloud.ru]",
+    "ai-sage/GigaChat3-10B-A1.8B": "GigaChat 3 10B [Cloud.ru]",
+    "Qwen/Qwen3.6-35B-A3B": "Qwen 3.6 35B Vision [Cloud.ru]",
+    "Qwen/Qwen3.5-397B-A17B": "Qwen 3.5 397B Vision [Cloud.ru]",
+    "moonshotai/Kimi-K2.6": "Kimi K2.6 Vision [Cloud.ru]",
+    "MiniMaxAI/MiniMax-M3": "MiniMax M3 Vision [Cloud.ru]",
+    "deepseek-ai/DeepSeek-V4-Pro": "DeepSeek V4 Pro [Cloud.ru]",
+    "zai-org/GLM-5.1": "GLM 5.1 (1M) [Cloud.ru]",
+    "openai/gpt-oss-120b": "GPT OSS 120B [Cloud.ru]",
+    "Qwen/Qwen3-Coder-Next": "Qwen 3 Coder Next [Cloud.ru]",
+    "GigaChat-3-Ultra": "GigaChat 3 Ultra [Sber Studio]",
+    "GigaChat-2-Pro": "GigaChat 2 Pro (Vision) [Sber Studio]",
+    "GigaChat-2-Max": "GigaChat 2 Max (Vision) [Sber Studio]",
+    "GigaChat-2": "GigaChat 2 Lite [Sber Studio]",
+    "GigaChat": "GigaChat Lite [Sber Studio]",
 }
 
 IMAGE_MODELS = [
@@ -133,15 +132,16 @@ IMAGE_MODELS = [
 ]
 
 IMAGE_MODEL_LABELS: dict[str, str] = {
-    "GigaChat-2": "Kandinsky 3.1 через GigaChat 2 Lite [Sber Studio] (0.065 ₽ / 1K, Freemium 250M — рекомендуется)",
-    "GigaChat-2-Pro": "Kandinsky 3.1 через GigaChat 2 Pro [Sber Studio] (0.50 ₽ / 1K, Freemium 40M)",
-    "GigaChat-2-Max": "Kandinsky 3.1 через GigaChat 2 Max [Sber Studio] (0.65 ₽ / 1K, Freemium 25M)",
-    "GigaChat": "Kandinsky 3.1 через GigaChat Lite [Sber Studio] (0.065 ₽ / 1K, Freemium 250M)",
+    "GigaChat-2": "Kandinsky 3.1 — GigaChat 2 Lite [Sber Studio]",
+    "GigaChat-2-Pro": "Kandinsky 3.1 — GigaChat 2 Pro [Sber Studio]",
+    "GigaChat-2-Max": "Kandinsky 3.1 — GigaChat 2 Max [Sber Studio]",
+    "GigaChat": "Kandinsky 3.1 — GigaChat Lite [Sber Studio]",
 }
 
 STT_MODELS = [
     "GigaChat/GigaASR",
     "openai/whisper-large-v3",
+    "GigaChat-Audio",
     "general",
     "callcenter",
 ]
@@ -157,43 +157,38 @@ TTS_MODELS = [
     "SaluteSpeech",
 ]
 
-TTS_MODEL_LABELS: dict[str, str] = {
-    "GigaChat/SaluteSpeech": "GigaChat/SaluteSpeech [Cloud.ru] (9 голосов: Mer, Kaz, Tsb, Gli, Bab — 24 кГц)",
-    "SaluteSpeech": "SaluteSpeech Classic [Sber Studio] (Наталья, Борис, Марфа, Тарас, Александра, Сергей)",
-}
-
 TTS_VOICES_BY_MODEL: dict[str, dict[str, list[tuple[str, str]]]] = {
     "GigaChat/SaluteSpeech": {
         "ru-RU": [
-            ("Bab-Freespeech", "Bab-Freespeech (Свободная речь)"),
-            ("Bab-Energetic", "Bab-Energetic (Энергичный)"),
-            ("Bab-Debate", "Bab-Debate (Дискуссионный)"),
-            ("Mer-Operator", "Mer-Operator (Оператор)"),
-            ("Kaz-Lifelike", "Kaz-Lifelike (Естественный)"),
-            ("Tsb-Freespeech", "Tsb-Freespeech (Свободная речь)"),
-            ("Tsb-Hesitating", "Tsb-Hesitating (Размышляющий)"),
-            ("Gli-Freespeech", "Gli-Freespeech (Свободная речь)"),
-            ("Gli-Operator", "Gli-Operator (Оператор)"),
+            ("Bab-Freespeech", "Bab-Freespeech"),
+            ("Bab-Energetic", "Bab-Energetic"),
+            ("Bab-Debate", "Bab-Debate"),
+            ("Mer-Operator", "Mer-Operator"),
+            ("Kaz-Lifelike", "Kaz-Lifelike"),
+            ("Tsb-Freespeech", "Tsb-Freespeech"),
+            ("Tsb-Hesitating", "Tsb-Hesitating"),
+            ("Gli-Freespeech", "Gli-Freespeech"),
+            ("Gli-Operator", "Gli-Operator"),
         ],
     },
     "SaluteSpeech": {
         "ru-RU": [
-            ("Nec_24000", "Наталья (Женский, 24 кГц)"),
-            ("Bys_24000", "Борис (Мужской, 24 кГц)"),
-            ("May_24000", "Марфа (Женский, 24 кГц)"),
-            ("Tur_24000", "Тарас (Мужской, 24 кГц)"),
-            ("Ost_24000", "Александра (Женский, 24 кГц)"),
-            ("Pon_24000", "Сергей (Мужской, 24 кГц)"),
-            ("Nec_8000", "Наталья (8 кГц)"),
-            ("Bys_8000", "Борис (8 кГц)"),
-            ("May_8000", "Марфа (8 кГц)"),
-            ("Tur_8000", "Тарас (8 кГц)"),
-            ("Ost_8000", "Александра (8 кГц)"),
-            ("Pon_8000", "Сергей (8 кГц)"),
+            ("Nec_24000", "Natalya (24 kHz)"),
+            ("Bys_24000", "Boris (24 kHz)"),
+            ("May_24000", "Marfa (24 kHz)"),
+            ("Tur_24000", "Taras (24 kHz)"),
+            ("Ost_24000", "Alexandra (24 kHz)"),
+            ("Pon_24000", "Sergey (24 kHz)"),
+            ("Nec_8000", "Natalya (8 kHz)"),
+            ("Bys_8000", "Boris (8 kHz)"),
+            ("May_8000", "Marfa (8 kHz)"),
+            ("Tur_8000", "Taras (8 kHz)"),
+            ("Ost_8000", "Alexandra (8 kHz)"),
+            ("Pon_8000", "Sergey (8 kHz)"),
         ],
         "en-US": [
-            ("Kin_24000", "Kira (Female, 24 kHz)"),
-            ("Kin_8000", "Kira (Female, 8 kHz)"),
+            ("Kin_24000", "Kira (24 kHz)"),
+            ("Kin_8000", "Kira (8 kHz)"),
         ],
     },
 }
@@ -242,6 +237,14 @@ RECOMMENDED_AI_TASK_IMAGE_OPTIONS: dict[str, Any] = {
     CONF_IMAGE_MODEL: DEFAULT_IMAGE_MODEL,
 }
 
+RECOMMENDED_EVALUATE_OPTIONS: dict[str, Any] = {
+    CONF_RECOMMENDED: True,
+    CONF_AUTO_FALLBACK: False,
+    CONF_CHAT_MODEL: DEFAULT_CHAT_MODEL,
+    CONF_TEMPERATURE: RECOMMENDED_EVALUATE_TEMPERATURE,
+    CONF_MAX_TOKENS: RECOMMENDED_EVALUATE_MAX_TOKENS,
+}
+
 CLOUD_RU_BASE_URL = "https://foundation-models.api.cloud.ru/v1"
 OAUTH_URL = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"
 GIGACHAT_BASE_URL = "https://gigachat.devices.sberbank.ru/api/v1"
@@ -249,8 +252,9 @@ GIGACHAT_ULTRA_BASE_URL = "https://api.giga.chat/v1"
 SALUTE_SPEECH_TTS_URL = "https://smartspeech.sber.ru/rest/v1/text:synthesize"
 SALUTE_SPEECH_STT_URL = "https://smartspeech.sber.ru/rest/v1/speech:recognize"
 
+
 def get_recommended_model(
-    entry_data: dict[str, Any] | Any, subentry_type: str
+    entry_data: Mapping[str, Any] | None, subentry_type: str
 ) -> str:
     """Return the recommended model for a subentry based on configured API keys."""
     edata = entry_data or {}
@@ -258,9 +262,9 @@ def get_recommended_model(
     has_sber = bool(str(edata.get(CONF_AUTH_KEY, "")).strip())
     has_speech = bool(str(edata.get(CONF_SPEECH_AUTH_KEY, "")).strip())
 
-    if subentry_type == "ai_task_image":
+    if subentry_type == SUBENTRY_TYPE_AI_TASK_IMAGE:
         return DEFAULT_IMAGE_MODEL
-    if subentry_type == "stt":
+    if subentry_type == SUBENTRY_TYPE_STT:
         if has_cloud:
             return DEFAULT_STT_MODEL
         if has_sber:
@@ -268,13 +272,19 @@ def get_recommended_model(
         if has_speech:
             return "general"
         return DEFAULT_STT_MODEL
-    if subentry_type == "tts":
+    if subentry_type == SUBENTRY_TYPE_TTS:
         if has_cloud:
             return DEFAULT_TTS_MODEL
         if has_speech:
             return "SaluteSpeech"
         return DEFAULT_TTS_MODEL
-    if subentry_type == "ai_task_data":
+    if subentry_type == SUBENTRY_TYPE_AI_TASK_EVALUATE:
+        if has_sber:
+            return DEFAULT_SBER_VISION_MODEL
+        if has_cloud:
+            return DEFAULT_VISION_MODEL
+        return DEFAULT_SBER_VISION_MODEL
+    if subentry_type == SUBENTRY_TYPE_AI_TASK_DATA:
         if has_sber:
             return DEFAULT_SBER_STUDIO_CHAT_MODEL
         if has_cloud:
@@ -283,7 +293,7 @@ def get_recommended_model(
     if has_sber:
         return DEFAULT_SBER_STUDIO_CHAT_MODEL
     if has_cloud:
-        return "GigaChat/GigaChat-3-Pro"
+        return DEFAULT_CLOUD_RU_CHAT_MODEL
     return DEFAULT_CHAT_MODEL
 
 
