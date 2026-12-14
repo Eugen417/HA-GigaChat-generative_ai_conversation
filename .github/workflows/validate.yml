@@ -19,6 +19,7 @@ jobs:
     name: Local Forgejo Validate & Unit Tests
     if: github.server_url != 'https://github.com'
     runs-on: ubuntu-latest
+    container: python:3.13-bookworm
     steps:
       - name: Checkout repository (Forgejo)
         env:
