@@ -484,6 +484,11 @@ class GigaChatAISubentryFlowHandler(ConfigSubentryFlow):
                     else dict(self._get_reconfigure_subentry().data)
                 )
                 options = {**base_opts, **user_input}
+                if (
+                    self._subentry_type == SUBENTRY_TYPE_CONVERSATION
+                    and CONF_LLM_HASS_API not in user_input
+                ):
+                    options[CONF_LLM_HASS_API] = []
                 options[CONF_CHAT_MODEL] = get_recommended_model(
                     entry_data, self._subentry_type
                 )
@@ -500,7 +505,11 @@ class GigaChatAISubentryFlowHandler(ConfigSubentryFlow):
                     data_schema=vol.Schema(schema),
                 )
 
-            if user_input.get(CONF_LLM_HASS_API) is None:
+            if self._subentry_type == SUBENTRY_TYPE_CONVERSATION:
+                user_input[CONF_LLM_HASS_API] = list(
+                    user_input.get(CONF_LLM_HASS_API) or []
+                )
+            elif user_input.get(CONF_LLM_HASS_API) is None:
                 user_input.pop(CONF_LLM_HASS_API, None)
 
             if user_input.get(CONF_RECOMMENDED):
@@ -654,9 +663,12 @@ def _gigachat_config_option_schema(
                 vol.Optional(
                     CONF_LLM_HASS_API,
                     description={"suggested_value": suggested_apis},
-                    default=suggested_apis,
                 ): SelectSelector(
-                    SelectSelectorConfig(options=hass_apis, multiple=True)
+                    SelectSelectorConfig(
+                        options=hass_apis,
+                        multiple=True,
+                        mode=SelectSelectorMode.LIST,
+                    )
                 ),
                 vol.Optional(
                     CONF_RECOMMENDED,

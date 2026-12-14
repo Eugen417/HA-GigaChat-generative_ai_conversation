@@ -162,9 +162,22 @@ def _install_ha_stubs_if_needed() -> None:
         ),
         EntityCategory=types.SimpleNamespace(DIAGNOSTIC="diagnostic"),
     )
+    class _StubConfigFlow:
+        def __init_subclass__(cls, **kwargs: object) -> None:
+            super().__init_subclass__()
+
     _mk("homeassistant.core", HomeAssistant=object, callback=lambda f: f)
     _mk("homeassistant.exceptions", HomeAssistantError=HomeAssistantError)
-    _mk("homeassistant.config_entries", ConfigEntry=object, ConfigSubentry=object)
+    _mk(
+        "homeassistant.config_entries",
+        ConfigEntry=object,
+        ConfigEntryState=types.SimpleNamespace(LOADED="loaded"),
+        ConfigFlow=_StubConfigFlow,
+        ConfigFlowResult=dict,
+        ConfigSubentry=object,
+        ConfigSubentryFlow=type("ConfigSubentryFlow", (), {}),
+        SubentryFlowResult=dict,
+    )
     ha_llm = _mk(
         "homeassistant.helpers.llm",
         LLM_API_ASSIST="assist",
@@ -204,6 +217,21 @@ def _install_ha_stubs_if_needed() -> None:
     _mk("homeassistant.helpers.entity", Entity=type("Entity", (), {}))
     _mk("homeassistant.helpers.entity_platform", AddConfigEntryEntitiesCallback=object)
     _mk("homeassistant.helpers.json", json_dumps=json.dumps)
+    _mk(
+        "homeassistant.helpers.selector",
+        BooleanSelector=lambda cfg=None: types.SimpleNamespace(config=cfg),
+        NumberSelector=lambda cfg=None: types.SimpleNamespace(config=cfg),
+        NumberSelectorConfig=lambda **kw: dict(kw),
+        NumberSelectorMode=types.SimpleNamespace(SLIDER="slider", BOX="box"),
+        SelectOptionDict=lambda **kw: dict(kw),
+        SelectSelector=lambda cfg=None: types.SimpleNamespace(config=cfg),
+        SelectSelectorConfig=lambda **kw: dict(kw),
+        SelectSelectorMode=types.SimpleNamespace(DROPDOWN="dropdown", LIST="list", BOX="box"),
+        TemplateSelector=lambda cfg=None: types.SimpleNamespace(config=cfg),
+        TextSelector=lambda cfg=None: types.SimpleNamespace(config=cfg),
+        TextSelectorConfig=lambda **kw: dict(kw),
+        TextSelectorType=types.SimpleNamespace(PASSWORD="password", TEXT="text"),
+    )
     _mk("homeassistant.util")
     _mk("homeassistant.util.json", json_loads=json.loads)
 
@@ -257,14 +285,43 @@ def _install_ha_stubs_if_needed() -> None:
     _mk("homeassistant.components", conversation=ha_conv, ai_task=ha_ai)
 
     if importlib.util.find_spec("aiohttp") is None:
-        _mk("aiohttp", ClientError=Exception)
+        _mk("aiohttp", ClientError=Exception, ClientTimeout=lambda **kw: kw)
     if importlib.util.find_spec("voluptuous") is None:
-        _mk("voluptuous", Schema=lambda x: x, Required=lambda k, **kw: k, Optional=lambda k, **kw: k)
+        class _Undefined:
+            pass
+
+        _undef = _Undefined()
+
+        class _VolMarker:
+            def __init__(
+                self, key: object, default: object = _undef, description: object = None
+            ) -> None:
+                self.schema = key
+                self.default = default
+                self.description = description
+
+            def __hash__(self) -> int:
+                return hash(self.schema)
+
+            def __eq__(self, other: object) -> bool:
+                return isinstance(other, _VolMarker) and self.schema == other.schema
+
+        _mk(
+            "voluptuous",
+            UNDEFINED=_undef,
+            Schema=lambda x: x,
+            Required=lambda k, **kw: _VolMarker(k, **kw),
+            Optional=lambda k, **kw: _VolMarker(k, **kw),
+        )
 
 
 _install_ha_stubs_if_needed()
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+
+from custom_components.gigachat_generative_ai_conversation.config_flow import (  # noqa: E402
+    _gigachat_config_option_schema,
+)
 
 from custom_components.gigachat_generative_ai_conversation.const import (  # noqa: E402
     get_recommended_model,
@@ -449,6 +506,36 @@ class TestCoreLogic(unittest.TestCase):
         tts_entity = SaluteSpeechTTSEntity(entry, sub)
         self.assertFalse(tts_entity._attr_has_entity_name)
         self.assertEqual(tts_entity._attr_name, "SaluteSpeech TTS")
+
+    def test_conversation_llm_hass_api_uses_checkbox_list_mode(self) -> None:
+        hass = types.SimpleNamespace(
+            _apis=[
+                types.SimpleNamespace(id=f"mcp_tool_{idx}", name=f"MCP Tool {idx}")
+                for idx in range(7)
+            ]
+        )
+        schema = _gigachat_config_option_schema(
+            hass,
+            is_new=False,
+            subentry_type="conversation",
+            options={"llm_hass_api": ["mcp_tool_0", "mcp_tool_2"]},
+            entry_data={"cloud_ru_api_key": "test_cloud_key"},
+        )
+        llm_key = next(
+            k for k in schema if getattr(k, "schema", k) == "llm_hass_api"
+        )
+        selector = schema[llm_key]
+        self.assertTrue(selector.config["multiple"])
+        self.assertEqual(selector.config["mode"], "list")
+        self.assertEqual(len(selector.config["options"]), 7)
+        self.assertEqual(
+            llm_key.description,
+            {"suggested_value": ["mcp_tool_0", "mcp_tool_2"]},
+        )
+        self.assertEqual(
+            type(llm_key.default).__name__.lower().lstrip("_"),
+            "undefined",
+        )
 
 
 class TestVoiceSatelliteAdminFilter(unittest.IsolatedAsyncioTestCase):
