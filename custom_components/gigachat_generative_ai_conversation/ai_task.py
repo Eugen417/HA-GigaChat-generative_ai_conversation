@@ -49,6 +49,7 @@ from .helpers import (
     estimate_gigachat_cost_rub,
     extract_evaluation_observation,
     format_structured_output_instruction,
+    is_cloud_ru_vision_model,
     parse_and_validate_evaluation_answers,
     read_and_normalize_image_path,
     strip_markdown_code_fence,
@@ -306,17 +307,15 @@ class GigaChatAITaskEntity(ai_task.AITaskEntity, GigaChatBaseLLMEntity):
         content_parts.append({"type": "text", "text": prompt_text})
 
         candidates: list[str] = []
-        if "/" in self.model and any(
-            k in self.model.lower() for k in ("qwen", "kimi", "minimax")
-        ):
+        if "/" in self.model and is_cloud_ru_vision_model(self.model):
             candidates.append(self.model)
         else:
             candidates.append(DEFAULT_VISION_MODEL)
         if self.auto_fallback:
             for fb in (
                 DEFAULT_VISION_MODEL,
+                "deepseek-ai/DeepSeek-V4.1-Flash-Latest",
                 "Qwen/Qwen3.5-397B-A17B",
-                "moonshotai/Kimi-K2.6",
                 "MiniMaxAI/MiniMax-M3",
             ):
                 if fb not in candidates:
@@ -365,7 +364,11 @@ class GigaChatAITaskEntity(ai_task.AITaskEntity, GigaChatBaseLLMEntity):
                                             "input_tokens": in_tok,
                                             "output_tokens": out_tok,
                                             "cost_rub": estimate_gigachat_cost_rub(
-                                                candidate, tot_tok, in_tok, out_tok
+                                                candidate,
+                                                tot_tok,
+                                                in_tok,
+                                                out_tok,
+                                                self.get_cloud_ru_pricing(),
                                             ),
                                             "model": candidate,
                                         },
@@ -379,7 +382,10 @@ class GigaChatAITaskEntity(ai_task.AITaskEntity, GigaChatBaseLLMEntity):
                                 return reply_text
                     last_status = resp.status
                     last_err = await resp.text()
-            except (aiohttp.ClientError, asyncio.TimeoutError) as err:
+                    if last_status == 402:
+                        self.mark_cloud_ru_exhausted()
+                        break
+            except (aiohttp.ClientError, TimeoutError) as err:
                 last_err = str(err)
 
         raise HomeAssistantError(
@@ -496,7 +502,7 @@ class GigaChatAITaskEntity(ai_task.AITaskEntity, GigaChatBaseLLMEntity):
             return reply_text
         except HomeAssistantError:
             raise
-        except (aiohttp.ClientError, asyncio.TimeoutError) as err:
+        except (aiohttp.ClientError, TimeoutError) as err:
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
                 translation_key="connection_error",
@@ -515,8 +521,8 @@ class GigaChatAITaskEntity(ai_task.AITaskEntity, GigaChatBaseLLMEntity):
                         timeout=aiohttp.ClientTimeout(total=10),
                     ):
                         pass
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as err:  # noqa: BLE001
+                    _LOGGER.debug("Failed to delete temporary Sber image %s: %s", fid, err)
 
     @override
     async def _async_generate_image(
@@ -584,6 +590,8 @@ class GigaChatAITaskEntity(ai_task.AITaskEntity, GigaChatBaseLLMEntity):
                         break
                     last_status = resp.status
                     last_err = await resp.text()
+                    if last_status in (400, 401, 403):
+                        break
 
             if res_data is None:
                 raise HomeAssistantError(
@@ -647,7 +655,7 @@ class GigaChatAITaskEntity(ai_task.AITaskEntity, GigaChatBaseLLMEntity):
             )
         except HomeAssistantError:
             raise
-        except (aiohttp.ClientError, asyncio.TimeoutError) as err:
+        except (aiohttp.ClientError, TimeoutError) as err:
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
                 translation_key="image_generation_error",
@@ -720,10 +728,12 @@ class GigaChatAIEvaluationEntity(ai_task.AITaskEntity, GigaChatBaseLLMEntity):
         user_text: str,
     ) -> tuple[str, str]:
         """Run evaluation against Cloud.ru Foundation Models."""
-        effective_model = model_name if "/" in model_name else DEFAULT_VISION_MODEL
-        if images and not any(
-            k in effective_model.lower() for k in ("qwen", "kimi", "minimax")
-        ):
+        effective_model = (
+            model_name
+            if ("/" in model_name or model_name == "auto")
+            else DEFAULT_VISION_MODEL
+        )
+        if images and not is_cloud_ru_vision_model(effective_model):
             effective_model = DEFAULT_VISION_MODEL
 
         prompt_body = (
@@ -826,7 +836,11 @@ class GigaChatAIEvaluationEntity(ai_task.AITaskEntity, GigaChatBaseLLMEntity):
                             "input_tokens": in_tok,
                             "output_tokens": out_tok,
                             "cost_rub": estimate_gigachat_cost_rub(
-                                effective_model, tot_tok, in_tok, out_tok
+                                effective_model,
+                                tot_tok,
+                                in_tok,
+                                out_tok,
+                                self.get_cloud_ru_pricing(),
                             ),
                             "model": effective_model,
                         },
@@ -955,8 +969,8 @@ class GigaChatAIEvaluationEntity(ai_task.AITaskEntity, GigaChatBaseLLMEntity):
                         timeout=aiohttp.ClientTimeout(total=10),
                     ):
                         pass
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as err:  # noqa: BLE001
+                    _LOGGER.debug("Failed to delete temporary Sber eval image %s: %s", fid, err)
 
     async def _async_evaluate(
         self, task: ai_task.EvaluationTask
@@ -980,15 +994,20 @@ class GigaChatAIEvaluationEntity(ai_task.AITaskEntity, GigaChatBaseLLMEntity):
         images, user_text = await self._async_prepare_eval_inputs(task)
         use_cloud_ru = bool(
             self.cloud_ru_api_key
-            and not self._cloud_ru_exhausted
+            and not self.is_cloud_ru_exhausted()
             and (
                 "/" in model_name
+                or model_name == "auto"
                 or not self.auth_key
                 or (bool(images) and is_recommended)
             )
         )
         used_provider_model = (
-            (model_name if "/" in model_name else DEFAULT_VISION_MODEL)
+            (
+                model_name
+                if ("/" in model_name or model_name == "auto")
+                else DEFAULT_VISION_MODEL
+            )
             if use_cloud_ru
             else model_name
         )
@@ -1002,7 +1021,7 @@ class GigaChatAIEvaluationEntity(ai_task.AITaskEntity, GigaChatBaseLLMEntity):
                 except HomeAssistantError as cloud_err:
                     err_s = str(cloud_err)
                     if "402" in err_s or "Not enough money" in err_s:
-                        self._cloud_ru_exhausted = True
+                        self.mark_cloud_ru_exhausted()
                     if not self.auth_key:
                         raise
                     _LOGGER.warning(
@@ -1027,7 +1046,7 @@ class GigaChatAIEvaluationEntity(ai_task.AITaskEntity, GigaChatBaseLLMEntity):
                         task, model_name, temperature, max_tokens, images, user_text
                     )
                 except HomeAssistantError as sber_err:
-                    if not self.cloud_ru_api_key or self._cloud_ru_exhausted:
+                    if not self.cloud_ru_api_key or self.is_cloud_ru_exhausted():
                         raise
                     _LOGGER.warning(
                         "Sber Studio Evaluate failed (%s), falling back to Cloud.ru",
@@ -1039,7 +1058,7 @@ class GigaChatAIEvaluationEntity(ai_task.AITaskEntity, GigaChatBaseLLMEntity):
                     )
         except HomeAssistantError:
             raise
-        except (aiohttp.ClientError, asyncio.TimeoutError) as err:
+        except (aiohttp.ClientError, TimeoutError) as err:
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
                 translation_key="connection_error",
@@ -1068,7 +1087,7 @@ class GigaChatAIEvaluationEntity(ai_task.AITaskEntity, GigaChatBaseLLMEntity):
                 translation_placeholders={"details": detail_msg},
             ) from err
 
-        _LOGGER.info(
+        _LOGGER.debug(
             "GigaChat Evaluate [%s] observation=%s",
             used_provider_model,
             extract_evaluation_observation(raw_content)[:240],

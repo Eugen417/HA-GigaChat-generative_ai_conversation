@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
 import logging
 from types import MappingProxyType
@@ -67,10 +68,13 @@ _SUPPORTS_EVALUATE = bool(
 
 @dataclass
 class GigaChatRuntimeData:
-    """Runtime cache for Sber OAuth tokens and quota balances."""
+    """Runtime cache for Sber OAuth tokens, quota balances, and Cloud.ru state."""
 
     tokens: dict[str, dict[str, Any]] = field(default_factory=dict)
+    token_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     sber_balance: dict[str, Any] = field(default_factory=dict)
+    cloud_ru_exhausted_until: float = 0.0
+    cloud_ru_pricing: dict[str, tuple[float, float]] = field(default_factory=dict)
 
 
 type GigaChatConfigEntry = ConfigEntry[GigaChatRuntimeData]
@@ -86,6 +90,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: GigaChatConfigEntry) -> 
             ent.config_subentry_id is None
             or ent.config_subentry_id not in entry.subentries
         ):
+            _LOGGER.debug(
+                "Removing orphaned entity %s (subentry_id=%s)",
+                ent.entity_id,
+                ent.config_subentry_id,
+            )
             entity_registry.async_remove(ent.entity_id)
 
     existing_types = {sub.subentry_type for sub in entry.subentries.values()}

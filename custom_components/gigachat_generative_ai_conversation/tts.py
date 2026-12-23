@@ -21,11 +21,9 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import (
-    CLOUD_RU_BASE_URL,
     CONF_TTS_MODEL,
     CONF_TTS_VOICE,
     DEFAULT_TTS_MODEL,
-    DEFAULT_TTS_VOICE,
     DOMAIN,
     SALUTE_SPEECH_TTS_URL,
     TTS_VOICES_BY_MODEL,
@@ -210,7 +208,12 @@ class SaluteSpeechTTSEntity(TextToSpeechEntity, GigaChatBaseLLMEntity):
             v_id
             for v_id, _ in TTS_VOICES_BY_MODEL["GigaChat/SaluteSpeech"]["ru-RU"]
         }
-        selected_voice = voice if voice in valid_cloud_voices else "Bab-Freespeech"
+        selected_voice = (
+            voice
+            if voice in valid_cloud_voices
+            and voice not in self._unsupported_cloud_voices
+            else "Bab-Freespeech"
+        )
         candidates = (
             [selected_voice, "Bab-Freespeech"]
             if selected_voice != "Bab-Freespeech"

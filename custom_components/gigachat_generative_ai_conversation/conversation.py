@@ -42,7 +42,7 @@ class GigaChatConversationEntity(
 ):
     """Sber GigaChat AI conversation agent."""
 
-    _attr_supports_streaming = True
+    _attr_supports_streaming = False
 
     def __init__(self, entry: ConfigEntry, subentry: ConfigSubentry) -> None:
         """Initialize the agent."""

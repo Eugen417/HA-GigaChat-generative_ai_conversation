@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Collection
+import hashlib
 import logging
 import time
 from typing import Any
@@ -23,6 +24,7 @@ from homeassistant.util.json import json_loads
 
 from .const import (
     CLOUD_RU_BASE_URL,
+    CLOUD_RU_EXHAUSTED_TTL_SECONDS,
     CONF_AUTH_KEY,
     CONF_AUTO_FALLBACK,
     CONF_CHAT_MODEL,
@@ -57,11 +59,13 @@ from .const import (
     get_recommended_model,
 )
 from .helpers import (
+    build_smart_home_system_addon,
     clean_auth_key,
     estimate_gigachat_cost_rub,
     format_structured_output_instruction,
     is_sber_studio_base64_key,
     normalize_gigachat_json_schema,
+    resolve_declared_tool_name,
     schema_to_openapi,
 )
 
@@ -72,18 +76,11 @@ _LEGACY_MODEL_MAP: dict[str, str] = {
     "GigaChat-Pro": "GigaChat-2-Pro",
     "GigaChat-Max": "GigaChat-2-Max",
     "GigaChat/GigaChat-2-Max": "GigaChat/GigaChat-3-Pro",
+    "ai-sage/GigaChat3.5-432B-A28B-Reasoning": "ai-sage/GigaChat3.5-432B-A28B",
+    "deepseek-ai/DeepSeek-V4-Pro": "deepseek-ai/DeepSeek-V4.1-Flash-Latest",
 }
 
-_SMART_HOME_SYSTEM_ADDON = (
-    "\n\nПРАВИЛА УПРАВЛЕНИЯ УМНЫМ ДОМОМ HOME ASSISTANT:\n"
-    "1. В статическом списке устройств нет текущих показаний датчиков.\n"
-    "2. При вопросах о температуре, влажности, CO2 или состоянии устройств "
-    "сначала вызови функцию GetLiveContext (или homeassistant__GetLiveContext) без аргументов "
-    "и назови точное значение из ответа функции.\n"
-    "3. При командах включения, выключения, изменения яркости или температуры "
-    "обязательно вызывай функции HassTurnOn, HassTurnOff, HassLightSet или HassClimateSetTemperature.\n"
-    "4. Не вызывай одну и ту же функцию дважды подряд с одинаковыми аргументами."
-)
+_SMART_HOME_ADDON_HEADER = "\n\nПРАВИЛА УПРАВЛЕНИЯ УМНЫМ ДОМОМ HOME ASSISTANT:"
 
 
 def _format_tool(
@@ -148,10 +145,12 @@ def _build_gigachat_messages(
     chat_contents: list[conversation.Content],
     has_tools: bool = False,
     state_ids: dict[str, str] | None = None,
+    declared_tool_names: Collection[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Convert ChatLog.content into GigaChat messages with strict function_call/function pairing."""
     system_parts: list[str] = []
     messages: list[dict[str, Any]] = []
+    skipped_call_ids: set[str] = set()
 
     last_user_idx = 0
     for idx, item in enumerate(chat_contents):
@@ -185,26 +184,37 @@ def _build_gigachat_messages(
 
                 results_by_id = {tr.tool_call_id: tr for tr in tool_results}
                 used_ids: set[str] = set()
+                emitted_any = False
 
-                for tc_idx, tc in enumerate(content.tool_calls):
+                for tc in content.tool_calls:
+                    resolved_name = (
+                        resolve_declared_tool_name(tc.tool_name, declared_tool_names)
+                        if declared_tool_names is not None
+                        else tc.tool_name
+                    )
+                    if resolved_name is None:
+                        skipped_call_ids.add(tc.id)
+                        continue
+
                     assistant_msg: dict[str, Any] = {
                         "role": "assistant",
-                        "content": (content.content or "") if tc_idx == 0 else "",
+                        "content": (content.content or "") if not emitted_any else "",
                         "function_call": {
-                            "name": tc.tool_name,
+                            "name": resolved_name,
                             "arguments": tc.tool_args or {},
                         },
                     }
                     if state_ids and tc.id in state_ids:
                         assistant_msg["functions_state_id"] = state_ids[tc.id]
                     messages.append(assistant_msg)
+                    emitted_any = True
 
                     matched_tr = results_by_id.get(tc.id)
                     if matched_tr is None:
                         for tr in tool_results:
                             if (
                                 tr.tool_call_id not in used_ids
-                                and tr.tool_name == tc.tool_name
+                                and tr.tool_name in (tc.tool_name, resolved_name)
                             ):
                                 matched_tr = tr
                                 break
@@ -220,9 +230,14 @@ def _build_gigachat_messages(
                     messages.append(
                         {
                             "role": "function",
-                            "name": tc.tool_name,
+                            "name": resolved_name,
                             "content": json_dumps(res_payload),
                         }
+                    )
+
+                if not emitted_any and content.content:
+                    messages.append(
+                        {"role": "assistant", "content": content.content}
                     )
 
                 idx = next_idx
@@ -235,6 +250,17 @@ def _build_gigachat_messages(
             continue
 
         if isinstance(content, conversation.ToolResultContent):
+            if content.tool_call_id in skipped_call_ids:
+                idx += 1
+                continue
+            resolved_tr_name = (
+                resolve_declared_tool_name(content.tool_name, declared_tool_names)
+                if declared_tool_names is not None
+                else content.tool_name
+            )
+            if resolved_tr_name is None:
+                idx += 1
+                continue
             res_payload = _extract_tool_result_payload(
                 content,
                 compact_live_context=idx < last_user_idx,
@@ -242,7 +268,7 @@ def _build_gigachat_messages(
             messages.append(
                 {
                     "role": "function",
-                    "name": content.tool_name,
+                    "name": resolved_tr_name,
                     "content": json_dumps(res_payload),
                 }
             )
@@ -252,7 +278,9 @@ def _build_gigachat_messages(
         idx += 1
 
     if has_tools:
-        system_parts.append(_SMART_HOME_SYSTEM_ADDON)
+        system_parts.append(
+            build_smart_home_system_addon(declared_tool_names or ())
+        )
     if system_parts:
         messages.insert(0, {"role": "system", "content": "\n\n".join(system_parts)})
     return messages
@@ -261,9 +289,12 @@ def _build_gigachat_messages(
 def _build_openai_messages(
     chat_contents: list[conversation.Content],
     has_tools: bool = False,
+    declared_tool_names: Collection[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Convert ChatLog.content into OpenAI-compatible messages for Cloud.ru Foundation Models."""
     messages: list[dict[str, Any]] = []
+    skipped_call_ids: set[str] = set()
+    addon = build_smart_home_system_addon(declared_tool_names or ()) if has_tools else ""
     last_user_idx = 0
     for idx, item in enumerate(chat_contents):
         if isinstance(item, conversation.UserContent):
@@ -273,37 +304,58 @@ def _build_openai_messages(
         if isinstance(content, conversation.SystemContent):
             if content.content:
                 sys_text = (
-                    f"{content.content}{_SMART_HOME_SYSTEM_ADDON}"
-                    if has_tools
-                    else content.content
+                    f"{content.content}{addon}" if has_tools else content.content
                 )
                 messages.append({"role": "system", "content": sys_text})
         elif isinstance(content, conversation.UserContent):
             messages.append({"role": "user", "content": content.content or " "})
         elif isinstance(content, conversation.AssistantContent):
             if content.tool_calls:
-                messages.append(
-                    {
-                        "role": "assistant",
-                        "content": content.content or "",
-                        "tool_calls": [
-                            {
-                                "id": tc.id,
-                                "type": "function",
-                                "function": {
-                                    "name": tc.tool_name,
-                                    "arguments": json_dumps(tc.tool_args or {}),
-                                },
-                            }
-                            for tc in content.tool_calls
-                        ],
-                    }
-                )
+                valid_tool_calls: list[dict[str, Any]] = []
+                for tc in content.tool_calls:
+                    resolved_name = (
+                        resolve_declared_tool_name(tc.tool_name, declared_tool_names)
+                        if declared_tool_names is not None
+                        else tc.tool_name
+                    )
+                    if resolved_name is None:
+                        skipped_call_ids.add(tc.id)
+                        continue
+                    valid_tool_calls.append(
+                        {
+                            "id": tc.id,
+                            "type": "function",
+                            "function": {
+                                "name": resolved_name,
+                                "arguments": json_dumps(tc.tool_args or {}),
+                            },
+                        }
+                    )
+                if valid_tool_calls:
+                    messages.append(
+                        {
+                            "role": "assistant",
+                            "content": content.content or "",
+                            "tool_calls": valid_tool_calls,
+                        }
+                    )
+                elif content.content:
+                    messages.append(
+                        {"role": "assistant", "content": content.content}
+                    )
             else:
                 messages.append(
                     {"role": "assistant", "content": content.content or " "}
                 )
         elif isinstance(content, conversation.ToolResultContent):
+            if content.tool_call_id in skipped_call_ids:
+                continue
+            if (
+                declared_tool_names is not None
+                and resolve_declared_tool_name(content.tool_name, declared_tool_names)
+                is None
+            ):
+                continue
             res_payload = _extract_tool_result_payload(
                 content,
                 compact_live_context=idx < last_user_idx,
@@ -312,7 +364,6 @@ def _build_openai_messages(
                 {
                     "role": "tool",
                     "tool_call_id": content.tool_call_id,
-                    "name": content.tool_name,
                     "content": json_dumps(res_payload),
                 }
             )
@@ -328,12 +379,15 @@ def _compact_sber_messages(
         content = msg.get("content")
         if isinstance(content, str) and len(content) > max_chars:
             role = msg.get("role")
-            if role == "system" and _SMART_HOME_SYSTEM_ADDON in content:
-                base_part, _, addon_part = content.partition(_SMART_HOME_SYSTEM_ADDON)
-                keep_base = max(2000, max_chars - len(_SMART_HOME_SYSTEM_ADDON) - 80)
+            if role == "system" and _SMART_HOME_ADDON_HEADER in content:
+                base_part, header_part, addon_part = content.partition(
+                    _SMART_HOME_ADDON_HEADER
+                )
+                addon_full = f"{header_part}{addon_part}"
+                keep_base = max(2000, max_chars - len(addon_full) - 80)
                 trimmed = (
                     f"{base_part[:keep_base]}\n...[список сокращён]..."
-                    f"{_SMART_HOME_SYSTEM_ADDON}{addon_part[:200]}"
+                    f"{addon_full[:1200]}"
                 )
             elif role in ("function", "tool"):
                 trimmed = (
@@ -364,8 +418,9 @@ class GigaChatBaseLLMEntity(Entity):
         self._subentry = subentry
         self._subentry_id = subentry.subentry_id
         self._functions_state_ids: dict[str, str] = {}
-        self._cloud_ru_exhausted: bool = False
+        self._local_cloud_ru_exhausted_until: float = 0.0
         self._local_tokens: dict[str, dict[str, Any]] = {}
+        self._local_token_lock = asyncio.Lock()
         self._local_balance: dict[str, Any] = {}
 
         raw_cloud = clean_auth_key(str(entry.data.get(CONF_CLOUD_RU_API_KEY, "")))
@@ -454,6 +509,13 @@ class GigaChatBaseLLMEntity(Entity):
             return rt.tokens
         return self._local_tokens
 
+    def _get_token_lock(self) -> asyncio.Lock:
+        """Return runtime asyncio Lock protecting concurrent OAuth refreshes."""
+        rt = getattr(self.entry, "runtime_data", None)
+        if rt is not None and hasattr(rt, "token_lock"):
+            return rt.token_lock
+        return self._local_token_lock
+
     def _get_balance_store(self) -> dict[str, Any]:
         """Return runtime Sber balance cache."""
         rt = getattr(self.entry, "runtime_data", None)
@@ -461,13 +523,39 @@ class GigaChatBaseLLMEntity(Entity):
             return rt.sber_balance
         return self._local_balance
 
+    def get_cloud_ru_pricing(self) -> dict[str, tuple[float, float]]:
+        """Return live Cloud.ru token pricing cached on runtime_data."""
+        rt = getattr(self.entry, "runtime_data", None)
+        if rt is not None and hasattr(rt, "cloud_ru_pricing"):
+            return rt.cloud_ru_pricing
+        return {}
+
+    def is_cloud_ru_exhausted(self) -> bool:
+        """Return True if Cloud.ru recently returned HTTP 402 within the 5-minute cooldown."""
+        rt = getattr(self.entry, "runtime_data", None)
+        until = (
+            float(rt.cloud_ru_exhausted_until)
+            if rt is not None and hasattr(rt, "cloud_ru_exhausted_until")
+            else self._local_cloud_ru_exhausted_until
+        )
+        return until > time.time()
+
+    def mark_cloud_ru_exhausted(self) -> None:
+        """Mark Cloud.ru balance as exhausted for CLOUD_RU_EXHAUSTED_TTL_SECONDS (5 min)."""
+        until = time.time() + CLOUD_RU_EXHAUSTED_TTL_SECONDS
+        rt = getattr(self.entry, "runtime_data", None)
+        if rt is not None and hasattr(rt, "cloud_ru_exhausted_until"):
+            rt.cloud_ru_exhausted_until = until
+        else:
+            self._local_cloud_ru_exhausted_until = until
+
     async def async_get_access_token(
         self, is_speech: bool = False, force_refresh: bool = False
     ) -> str:
         """Obtain or return cached OAuth 2.0 access token from Sber NGW."""
         key = self.speech_auth_key if is_speech else self.auth_key
         scope = self.speech_scope if is_speech else self.scope
-        cache_key = f"{key[:16]}:{scope}"
+        cache_key = hashlib.sha256(f"{key}:{scope}".encode()).hexdigest()[:16]
         token_store = self._get_token_store()
 
         now = time.time()
@@ -479,69 +567,79 @@ class GigaChatBaseLLMEntity(Entity):
             ):
                 return str(cached["access_token"])
 
-        headers = {
-            "Content-Type": "application/x-www-form-urlencoded",
-            "Accept": "application/json",
-            "RqUID": str(uuid.uuid4()),
-            "Authorization": f"Basic {key}",
-        }
-        data = {"scope": scope}
+        async with self._get_token_lock():
+            now = time.time()
+            if not force_refresh and cache_key in token_store:
+                cached = token_store[cache_key]
+                if (
+                    cached.get("access_token")
+                    and float(cached.get("expires_at", 0)) > now + 60
+                ):
+                    return str(cached["access_token"])
 
-        try:
-            session = self._get_http_session(use_sber_ssl=True)
-            async with session.post(
-                OAUTH_URL,
-                headers=headers,
-                data=data,
-                ssl=self.verify_ssl,
-                timeout=aiohttp.ClientTimeout(total=20),
-            ) as resp:
-                if resp.status != 200:
-                    err_text = await resp.text()
-                    _LOGGER.error(
-                        "Sber OAuth error (%s) for scope %s: %s",
-                        resp.status,
-                        scope,
-                        err_text,
-                    )
-                    raise HomeAssistantError(
-                        translation_domain=DOMAIN,
-                        translation_key="api_error",
-                        translation_placeholders={
-                            "details": f"Sber OAuth ({resp.status}): {err_text[:200]}"
-                        },
-                    )
+            headers = {
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Accept": "application/json",
+                "RqUID": str(uuid.uuid4()),
+                "Authorization": f"Basic {key}",
+            }
+            data = {"scope": scope}
 
-                res_json = await resp.json()
-                access_token = res_json.get("access_token")
-                if not access_token:
-                    raise HomeAssistantError(
-                        translation_domain=DOMAIN,
-                        translation_key="empty_response",
-                    )
+            try:
+                session = self._get_http_session(use_sber_ssl=True)
+                async with session.post(
+                    OAUTH_URL,
+                    headers=headers,
+                    data=data,
+                    ssl=self.verify_ssl,
+                    timeout=aiohttp.ClientTimeout(total=20),
+                ) as resp:
+                    if resp.status != 200:
+                        err_text = await resp.text()
+                        _LOGGER.error(
+                            "Sber OAuth error (%s) for scope %s: %s",
+                            resp.status,
+                            scope,
+                            err_text[:200],
+                        )
+                        raise HomeAssistantError(
+                            translation_domain=DOMAIN,
+                            translation_key="api_error",
+                            translation_placeholders={
+                                "details": f"Sber OAuth ({resp.status}): {err_text[:200]}"
+                            },
+                        )
 
-                raw_exp = float(res_json.get("expires_at", 0) or 0)
-                if raw_exp > 1e11:
-                    expires_at = raw_exp / 1000.0
-                elif raw_exp > now:
-                    expires_at = raw_exp
-                else:
-                    expires_at = now + 1740
+                    res_json = await resp.json()
+                    access_token = res_json.get("access_token")
+                    if not access_token:
+                        raise HomeAssistantError(
+                            translation_domain=DOMAIN,
+                            translation_key="empty_response",
+                        )
 
-                token_store[cache_key] = {
-                    "access_token": access_token,
-                    "expires_at": expires_at,
-                }
-                return str(access_token)
-        except HomeAssistantError:
-            raise
-        except (aiohttp.ClientError, asyncio.TimeoutError) as err:
-            _LOGGER.error("Error connecting to Sber OAuth: %s", err)
-            raise HomeAssistantError(
-                translation_domain=DOMAIN,
-                translation_key="connection_error",
-                translation_placeholders={"details": str(err)},
-            ) from err
+                    raw_exp = float(res_json.get("expires_at", 0) or 0)
+                    if raw_exp > 1e11:
+                        expires_at = raw_exp / 1000.0
+                    elif raw_exp > now:
+                        expires_at = raw_exp
+                    else:
+                        expires_at = now + 1740
+
+                    token_store[cache_key] = {
+                        "access_token": access_token,
+                        "expires_at": expires_at,
+                    }
+                    return str(access_token)
+            except HomeAssistantError:
+                raise
+            except (aiohttp.ClientError, TimeoutError) as err:
+                _LOGGER.error("Error connecting to Sber OAuth: %s", err)
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN,
+                    translation_key="connection_error",
+                    translation_placeholders={"details": str(err)},
+                ) from err
 
     async def async_get_sber_balance(self, token: str) -> dict[str, int]:
         """Fetch remaining token quotas from Sber Studio GET /api/v1/balance (cached for 5 min)."""
@@ -594,9 +692,14 @@ class GigaChatBaseLLMEntity(Entity):
         openai_tools = (
             [{"type": "function", "function": t} for t in tools] if tools else None
         )
+        declared_names: list[str] | None = (
+            [str(t["name"]) for t in tools if t.get("name")]
+            if tools is not None
+            else ([] if chat_log.llm_api else None)
+        )
         cloud_model = (
             model_name
-            if "/" in model_name
+            if ("/" in model_name or model_name == "auto")
             else DEFAULT_CLOUD_RU_CHAT_MODEL
         )
         candidates = [cloud_model]
@@ -604,7 +707,7 @@ class GigaChatBaseLLMEntity(Entity):
             for fb in (
                 DEFAULT_CLOUD_RU_CHAT_MODEL,
                 "ai-sage/GigaChat3-10B-A1.8B",
-                "ai-sage/GigaChat3.5-432B-A28B-Reasoning",
+                "ai-sage/GigaChat3.5-432B-A28B",
             ):
                 if fb not in candidates:
                     candidates.append(fb)
@@ -621,6 +724,7 @@ class GigaChatBaseLLMEntity(Entity):
             messages = _build_openai_messages(
                 chat_log.content,
                 has_tools=bool(chat_log.llm_api),
+                declared_tool_names=declared_names,
             )
             if structure_instruction and messages:
                 messages[-1] = {
@@ -685,7 +789,11 @@ class GigaChatBaseLLMEntity(Entity):
                     usage.get("total_tokens", 0) or (in_tokens + out_tokens)
                 )
                 cost_rub = estimate_gigachat_cost_rub(
-                    used_model, tot_tokens, in_tokens, out_tokens
+                    used_model,
+                    tot_tokens,
+                    in_tokens,
+                    out_tokens,
+                    self.get_cloud_ru_pricing(),
                 )
                 if self.hass is not None:
                     async_dispatcher_send(
@@ -717,30 +825,42 @@ class GigaChatBaseLLMEntity(Entity):
                     else:
                         t_args = {}
 
-                    fn_name = str(fn.get("name") or "")
-                    if not fn_name:
+                    raw_fn_name = str(fn.get("name") or "").strip()
+                    if not raw_fn_name or chat_log.llm_api is None:
                         continue
-                    sig = f"{fn_name}:{json_dumps(t_args)}"
+                    resolved_fn = (
+                        resolve_declared_tool_name(raw_fn_name, declared_names)
+                        if declared_names is not None
+                        else raw_fn_name
+                    )
+                    if resolved_fn is None:
+                        _LOGGER.warning(
+                            "Ignoring undeclared tool call '%s' from Cloud.ru model %s",
+                            raw_fn_name,
+                            used_model,
+                        )
+                        continue
+
+                    sig = f"{resolved_fn}:{json_dumps(t_args)}"
                     if sig in called_in_turn:
                         continue
                     called_in_turn.add(sig)
-                    call_id = str(tc.get("id") or f"call_{idx_tc}_{fn_name}")
+                    call_id = str(tc.get("id") or f"call_{idx_tc}_{resolved_fn}")
 
-                    if chat_log.llm_api is not None:
-                        ha_tool_calls.append(
-                            llm.ToolInput(
-                                id=call_id,
-                                tool_name=fn_name,
-                                tool_args=t_args,
-                            )
+                    ha_tool_calls.append(
+                        llm.ToolInput(
+                            id=call_id,
+                            tool_name=resolved_fn,
+                            tool_args=t_args,
                         )
+                    )
 
                 assistant_content = conversation.AssistantContent(
                     agent_id=self.entity_id,
                     content=message.get("content") or None,
                     tool_calls=ha_tool_calls or None,
                 )
-                _LOGGER.info(
+                _LOGGER.debug(
                     "Cloud.ru LLM [%s] tokens=%s tool_calls=%s text=%s",
                     used_model,
                     tot_tokens,
@@ -752,7 +872,7 @@ class GigaChatBaseLLMEntity(Entity):
 
             except HomeAssistantError:
                 raise
-            except (aiohttp.ClientError, asyncio.TimeoutError) as err:
+            except (aiohttp.ClientError, TimeoutError) as err:
                 raise HomeAssistantError(
                     translation_domain=DOMAIN,
                     translation_key="connection_error",
@@ -787,11 +907,13 @@ class GigaChatBaseLLMEntity(Entity):
 
         use_cloud_ru = bool(
             self.cloud_ru_api_key
-            and not self._cloud_ru_exhausted
-            and ("/" in model_name or not self.auth_key)
+            and not self.is_cloud_ru_exhausted()
+            and ("/" in model_name or model_name == "auto" or not self.auth_key)
         )
 
-        def _build_tools(include_examples: bool) -> list[dict[str, Any]] | None:
+        def _build_tools(
+            *, include_examples: bool, drop_get_datetime: bool
+        ) -> list[dict[str, Any]] | None:
             if not chat_log.llm_api:
                 return None
             items = [
@@ -801,11 +923,14 @@ class GigaChatBaseLLMEntity(Entity):
                     include_examples=include_examples,
                 )
                 for tool in chat_log.llm_api.tools
-                if "GetDateTime" not in tool.name
+                if not (drop_get_datetime and "GetDateTime" in tool.name)
             ]
             return items or None
 
-        tools = _build_tools(include_examples=not use_cloud_ru)
+        tools = _build_tools(
+            include_examples=not use_cloud_ru,
+            drop_get_datetime=not use_cloud_ru,
+        )
 
         structure_instruction: str | None = None
         if structure is not None:
@@ -831,7 +956,7 @@ class GigaChatBaseLLMEntity(Entity):
             except HomeAssistantError as err:
                 err_str = str(err)
                 if "402" in err_str or "Not enough money" in err_str:
-                    self._cloud_ru_exhausted = True
+                    self.mark_cloud_ru_exhausted()
                 if self.auth_key and self.auto_fallback:
                     _LOGGER.warning(
                         "Cloud.ru request for model %s failed (%s); "
@@ -839,7 +964,10 @@ class GigaChatBaseLLMEntity(Entity):
                         model_name,
                         err,
                     )
-                    tools = _build_tools(include_examples=True)
+                    tools = _build_tools(
+                        include_examples=True,
+                        drop_get_datetime=True,
+                    )
                 elif "402" in err_str or "Not enough money" in err_str:
                     raise HomeAssistantError(
                         translation_domain=DOMAIN,
@@ -848,10 +976,15 @@ class GigaChatBaseLLMEntity(Entity):
                 else:
                     raise
 
-        if "/" in model_name:
+        if "/" in model_name or model_name == "auto":
             model_name = DEFAULT_SBER_STUDIO_CHAT_MODEL
         model_name = _LEGACY_MODEL_MAP.get(model_name, model_name)
 
+        sber_declared_names: list[str] | None = (
+            [str(t["name"]) for t in tools if t.get("name")]
+            if tools is not None
+            else ([] if chat_log.llm_api else None)
+        )
         called_in_turn: set[str] = set()
         force_no_tools = False
 
@@ -860,6 +993,7 @@ class GigaChatBaseLLMEntity(Entity):
                 chat_log.content,
                 has_tools=bool(chat_log.llm_api),
                 state_ids=self._functions_state_ids,
+                declared_tool_names=sber_declared_names,
             )
             if structure_instruction and messages:
                 messages[-1] = {
@@ -870,17 +1004,19 @@ class GigaChatBaseLLMEntity(Entity):
             token = await self.async_get_access_token(is_speech=False)
             sber_balance = await self.async_get_sber_balance(token)
 
-            def _quota_for(cand: str) -> int:
-                if not sber_balance:
+            def _quota_for(
+                cand: str, bal: dict[str, int] = sber_balance
+            ) -> int:
+                if not bal:
                     return 1
                 cl = cand.lower()
                 if "ultra" in cl:
-                    return sber_balance.get("GigaChat-3-Ultra", 1)
+                    return bal.get("GigaChat-3-Ultra", 1)
                 if "max" in cl:
-                    return sber_balance.get("GigaChat-Max", 1)
+                    return bal.get("GigaChat-Max", 1)
                 if "pro" in cl:
-                    return sber_balance.get("GigaChat-Pro", 1)
-                return sber_balance.get("GigaChat", 1)
+                    return bal.get("GigaChat-Pro", 1)
+                return bal.get("GigaChat", 1)
 
             raw_candidates = [model_name]
             if self.auto_fallback:
@@ -1051,28 +1187,47 @@ class GigaChatBaseLLMEntity(Entity):
                     else:
                         tool_args = {}
 
-                    if func_name := str(func_call.get("name") or ""):
-                        sig = f"{func_name}:{json_dumps(tool_args)}"
-                        if sig in called_in_turn:
+                    if raw_func_name := str(func_call.get("name") or "").strip():
+                        if chat_log.llm_api is None:
                             force_no_tools = True
-                            continue
-                        called_in_turn.add(sig)
-
-                        if chat_log.llm_api is not None:
-                            ti = llm.ToolInput(
-                                tool_name=func_name,
-                                tool_args=tool_args,
+                        else:
+                            resolved_sber_fn = (
+                                resolve_declared_tool_name(
+                                    raw_func_name, sber_declared_names
+                                )
+                                if sber_declared_names is not None
+                                else raw_func_name
                             )
-                            if state_id:
-                                self._functions_state_ids[ti.id] = str(state_id)
-                            tool_calls.append(ti)
+                            if resolved_sber_fn is None:
+                                _LOGGER.warning(
+                                    "Ignoring undeclared function_call '%s' from Sber model %s",
+                                    raw_func_name,
+                                    used_model,
+                                )
+                                if not message.get("content"):
+                                    force_no_tools = True
+                                    continue
+                            else:
+                                sig = f"{resolved_sber_fn}:{json_dumps(tool_args)}"
+                                if sig in called_in_turn:
+                                    force_no_tools = True
+                                    continue
+                                called_in_turn.add(sig)
+
+                                ti = llm.ToolInput(
+                                    tool_name=resolved_sber_fn,
+                                    tool_args=tool_args,
+                                )
+                                if state_id:
+                                    self._functions_state_ids[ti.id] = str(state_id)
+                                tool_calls.append(ti)
 
                 assistant_content = conversation.AssistantContent(
                     agent_id=self.entity_id,
                     content=message.get("content") or None,
                     tool_calls=tool_calls or None,
                 )
-                _LOGGER.info(
+                _LOGGER.debug(
                     "GigaChat LLM [%s] tokens=%s tool_calls=%s text=%s",
                     used_model,
                     tot_tokens,
@@ -1084,7 +1239,7 @@ class GigaChatBaseLLMEntity(Entity):
 
             except HomeAssistantError:
                 raise
-            except (aiohttp.ClientError, asyncio.TimeoutError) as err:
+            except (aiohttp.ClientError, TimeoutError) as err:
                 _LOGGER.error("Error communicating with GigaChat API: %s", err)
                 raise HomeAssistantError(
                     translation_domain=DOMAIN,

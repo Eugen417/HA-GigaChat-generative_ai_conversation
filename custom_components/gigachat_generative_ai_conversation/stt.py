@@ -89,7 +89,6 @@ class SaluteSpeechSTTEntity(SpeechToTextEntity, GigaChatBaseLLMEntity):
     def __init__(self, entry: ConfigEntry, subentry: ConfigSubentry) -> None:
         """Initialize the STT entity."""
         super().__init__(entry, subentry, DEFAULT_STT_MODEL)
-        self._cloud_ru_stt_exhausted: bool = False
 
     @property
     def supported_languages(self) -> list[str]:
@@ -167,7 +166,7 @@ class SaluteSpeechSTTEntity(SpeechToTextEntity, GigaChatBaseLLMEntity):
         # 1. Cloud.ru Evolution Foundation Models STT (GigaChat/GigaASR or openai/whisper-large-v3)
         if (
             self.cloud_ru_api_key
-            and not self._cloud_ru_stt_exhausted
+            and not self.is_cloud_ru_exhausted()
             and model != "GigaChat-Audio"
             and ("/" in model or not self.has_separate_speech_key)
         ):
@@ -216,7 +215,7 @@ class SaluteSpeechSTTEntity(SpeechToTextEntity, GigaChatBaseLLMEntity):
                                     )
                                 return SpeechResult(text, SpeechResultState.SUCCESS)
                         elif resp.status == 402:
-                            self._cloud_ru_stt_exhausted = True
+                            self.mark_cloud_ru_exhausted()
                             _LOGGER.info(
                                 "Cloud.ru STT requires ruble balance (402); "
                                 "switching to Sber Studio GigaChat Audio STT"
@@ -426,11 +425,11 @@ class SaluteSpeechSTTEntity(SpeechToTextEntity, GigaChatBaseLLMEntity):
                     timeout=aiohttp.ClientTimeout(total=10),
                 ):
                     pass
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.debug("Failed to delete temporary audio file %s: %s", file_id, err)
 
             recognized = recognized.strip().strip("\"'«»")
-            _LOGGER.info("GigaChat Audio STT recognized: %s", recognized)
+            _LOGGER.debug("GigaChat Audio STT recognized (%d chars)", len(recognized))
             return recognized
         except Exception as err:  # noqa: BLE001
             _LOGGER.error("GigaChat Audio STT exception: %s", err)

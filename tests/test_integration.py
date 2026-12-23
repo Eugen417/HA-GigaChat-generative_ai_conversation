@@ -242,10 +242,39 @@ def _install_ha_stubs_if_needed() -> None:
         ConversationEntityFeature=types.SimpleNamespace(CONTROL=1),
         ConverseError=Exception,
         Content=type("Content", (), {}),
-        SystemContent=type("SystemContent", (), {}),
-        UserContent=type("UserContent", (), {}),
-        AssistantContent=type("AssistantContent", (), {}),
-        ToolResultContent=type("ToolResultContent", (), {}),
+        SystemContent=type(
+            "SystemContent",
+            (),
+            {"__init__": lambda self, content="": setattr(self, "content", content)},
+        ),
+        UserContent=type(
+            "UserContent",
+            (),
+            {"__init__": lambda self, content="": setattr(self, "content", content)},
+        ),
+        AssistantContent=type(
+            "AssistantContent",
+            (),
+            {
+                "__init__": lambda self, agent_id="", content=None, tool_calls=None: (
+                    setattr(self, "agent_id", agent_id),
+                    setattr(self, "content", content),
+                    setattr(self, "tool_calls", tool_calls),
+                )[-1]
+            },
+        ),
+        ToolResultContent=type(
+            "ToolResultContent",
+            (),
+            {
+                "__init__": lambda self, agent_id="", tool_call_id="", tool_name="", result=None: (
+                    setattr(self, "agent_id", agent_id),
+                    setattr(self, "tool_call_id", tool_call_id),
+                    setattr(self, "tool_name", tool_name),
+                    setattr(self, "result", result),
+                )[-1]
+            },
+        ),
         ChatLog=type("ChatLog", (), {}),
         ConversationInput=type("ConversationInput", (), {}),
         ConversationResult=type("ConversationResult", (), {}),
@@ -319,24 +348,37 @@ _install_ha_stubs_if_needed()
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from custom_components.gigachat_generative_ai_conversation import (  # noqa: E402
+    GigaChatRuntimeData,
+    config_flow as gc_config_flow,
+)
 from custom_components.gigachat_generative_ai_conversation.config_flow import (  # noqa: E402
+    _async_validate_credentials,
+    _build_main_credentials_schema,
     _gigachat_config_option_schema,
 )
-
 from custom_components.gigachat_generative_ai_conversation.const import (  # noqa: E402
     get_recommended_model,
 )
 from custom_components.gigachat_generative_ai_conversation.conversation import (  # noqa: E402
     GigaChatConversationEntity,
 )
+from custom_components.gigachat_generative_ai_conversation.entity import (  # noqa: E402
+    _build_gigachat_messages,
+    _build_openai_messages,
+)
 from custom_components.gigachat_generative_ai_conversation.helpers import (  # noqa: E402
     build_evaluation_json_schema,
     build_sber_eval_messages,
+    build_smart_home_system_addon,
     clean_auth_key,
+    estimate_gigachat_cost_rub,
     extract_evaluation_observation,
+    is_cloud_ru_vision_model,
     normalize_gigachat_json_schema,
     normalize_image_bytes,
     parse_and_validate_evaluation_answers,
+    resolve_declared_tool_name,
 )
 from custom_components.gigachat_generative_ai_conversation.stt import (  # noqa: E402
     _ensure_wav_header,
@@ -584,6 +626,378 @@ class TestVoiceSatelliteAdminFilter(unittest.IsolatedAsyncioTestCase):
             ["assist", "homeassistant", "plex_smart"], admin_ctx
         )
         self.assertEqual(filtered, ["assist", "homeassistant", "plex_smart"])
+
+
+class TestV132Regressions(unittest.IsolatedAsyncioTestCase):
+    """Regression suite for Issue #7: checkbox visibility, Cloud.ru tool_call_id, HA 2026.12 prefixes, and catalog."""
+
+    def test_openai_tool_messages_omit_name_and_preserve_sber_function_name(self) -> None:
+        from homeassistant.components import conversation
+
+        tc = types.SimpleNamespace(
+            id="call_1",
+            tool_name="homeassistant__GetLiveContext",
+            tool_args={},
+        )
+        tr = conversation.ToolResultContent(
+            agent_id="conversation.gigachat",
+            tool_call_id="call_1",
+            tool_name="homeassistant__GetLiveContext",
+            result=types.SimpleNamespace(data={"temp": "21.5"}, error=False),
+        )
+        contents = [
+            conversation.SystemContent("Sys"),
+            conversation.UserContent("Какая температура?"),
+            conversation.AssistantContent("conversation.gigachat", "", [tc]),
+            tr,
+        ]
+
+        openai_msgs = _build_openai_messages(
+            contents,
+            has_tools=True,
+            declared_tool_names=["homeassistant__GetLiveContext"],
+        )
+        tool_msg = next(m for m in openai_msgs if m["role"] == "tool")
+        self.assertEqual(tool_msg["tool_call_id"], "call_1")
+        self.assertNotIn("name", tool_msg)
+
+        sber_msgs = _build_gigachat_messages(
+            contents,
+            has_tools=True,
+            declared_tool_names=["homeassistant__GetLiveContext"],
+        )
+        fn_msg = next(m for m in sber_msgs if m["role"] == "function")
+        self.assertEqual(fn_msg["name"], "homeassistant__GetLiveContext")
+
+    def test_tool_name_prefix_normalization_and_history_sanitization(self) -> None:
+        from homeassistant.components import conversation
+
+        declared = [
+            "homeassistant__GetLiveContext",
+            "intent__HassTurnOn",
+            "media_player__HassMediaUnpause",
+        ]
+        self.assertEqual(
+            resolve_declared_tool_name("HassTurnOn", declared),
+            "intent__HassTurnOn",
+        )
+        self.assertEqual(
+            resolve_declared_tool_name("GetLiveContext", declared),
+            "homeassistant__GetLiveContext",
+        )
+        self.assertEqual(
+            resolve_declared_tool_name("HassMediaPlay", declared),
+            "media_player__HassMediaUnpause",
+        )
+        self.assertIsNone(resolve_declared_tool_name("FakeUndeclaredTool", declared))
+
+        addon = build_smart_home_system_addon(declared)
+        self.assertIn("homeassistant__GetLiveContext", addon)
+        self.assertIn("intent__HassTurnOn", addon)
+        self.assertIn("media_player__HassMediaUnpause", addon)
+
+        bad_tc = types.SimpleNamespace(
+            id="call_bad", tool_name="FakeUndeclaredTool", tool_args={}
+        )
+        good_tc = types.SimpleNamespace(
+            id="call_ok", tool_name="HassTurnOn", tool_args={"name": "Kitchen"}
+        )
+        contents = [
+            conversation.UserContent("Включи свет"),
+            conversation.AssistantContent("ag", "", [bad_tc, good_tc]),
+            conversation.ToolResultContent(
+                "ag", "call_bad", "FakeUndeclaredTool", types.SimpleNamespace(data={}, error=True)
+            ),
+            conversation.ToolResultContent(
+                "ag", "call_ok", "HassTurnOn", types.SimpleNamespace(data={"ok": True}, error=False)
+            ),
+        ]
+        openai_msgs = _build_openai_messages(
+            contents, has_tools=True, declared_tool_names=declared
+        )
+        asst_msg = next(m for m in openai_msgs if m["role"] == "assistant")
+        self.assertEqual(len(asst_msg["tool_calls"]), 1)
+        self.assertEqual(
+            asst_msg["tool_calls"][0]["function"]["name"],
+            "intent__HassTurnOn",
+        )
+        tool_msgs = [m for m in openai_msgs if m["role"] == "tool"]
+        self.assertEqual(len(tool_msgs), 1)
+        self.assertEqual(tool_msgs[0]["tool_call_id"], "call_ok")
+
+    def test_recommended_checkbox_and_client_side_visibility(self) -> None:
+        hass = types.SimpleNamespace(_apis=[])
+        main_schema = _build_main_credentials_schema({}, include_name=True)
+        main_dict = getattr(main_schema, "schema", main_schema)
+        verify_key = next(
+            k for k in main_dict if getattr(k, "schema", k) == "verify_ssl"
+        )
+        self.assertIs(main_dict[verify_key], bool)
+
+        class _StubProbatioOpt:
+            def __init__(self, key: str, **kwargs: object) -> None:
+                self.schema = key
+                self.default = kwargs.get("default")
+                self.description = kwargs.get("description")
+                self.visible = kwargs.get("visible")
+
+            def __hash__(self) -> int:
+                return hash(self.schema)
+
+            def __eq__(self, other: object) -> bool:
+                return isinstance(other, _StubProbatioOpt) and self.schema == other.schema
+
+        orig_flag = gc_config_flow._HAS_FIELD_VISIBILITY
+        orig_def = gc_config_flow._data_entry_flow
+        orig_prob = gc_config_flow.probatio
+        try:
+            gc_config_flow._HAS_FIELD_VISIBILITY = True
+            gc_config_flow._data_entry_flow = types.SimpleNamespace(
+                Optional=_StubProbatioOpt
+            )
+            gc_config_flow.probatio = types.SimpleNamespace(
+                Required=_StubProbatioOpt,
+                Schema=lambda s: s,
+            )
+            for stype, model_field in (
+                ("conversation", "chat_model"),
+                ("ai_task_data", "chat_model"),
+                ("ai_task_image", "image_model"),
+                ("ai_task_evaluate", "chat_model"),
+            ):
+                schema = _gigachat_config_option_schema(
+                    hass,
+                    is_new=False,
+                    subentry_type=stype,
+                    options={"recommended": True},
+                    entry_data={"cloud_ru_api_key": "cloud_secret"},
+                )
+                by_name = {getattr(k, "schema", k): (k, v) for k, v in schema.items()}
+                self.assertIs(by_name["recommended"][1], bool)
+                self.assertIs(by_name["auto_fallback"][1], bool)
+                self.assertIn(model_field, by_name)
+                m_marker = by_name[model_field][0]
+                self.assertEqual(
+                    m_marker.visible,
+                    {"field": "recommended", "value": False},
+                )
+        finally:
+            gc_config_flow._HAS_FIELD_VISIBILITY = orig_flag
+            gc_config_flow._data_entry_flow = orig_def
+            gc_config_flow.probatio = orig_prob
+
+    def test_cloud_ru_catalog_includes_external_and_filters_function_calling_by_subentry(self) -> None:
+        hass = types.SimpleNamespace(_apis=[])
+        live_models = [
+            {
+                "id": "auto",
+                "function_calling": None,
+                "metadata": {"provider": "cloud.ru", "type": "llm", "name": "auto"},
+            },
+            {
+                "id": "GigaChat/GigaChat-4-708B-A41",
+                "function_calling": None,
+                "metadata": {"provider": "cloud.ru", "type": "llm", "name": "GigaChat-4-708B"},
+            },
+            {
+                "id": "ai-sage/GigaChat3-10B-A1.8B",
+                "function_calling": True,
+                "metadata": {"provider": "cloud.ru", "type": "llm", "name": "GigaChat3-10B"},
+            },
+            {
+                "id": "qwen/qwen3.7-flash",
+                "function_calling": True,
+                "metadata": {"provider": "external", "type": "llm", "name": "qwen3.7-flash"},
+            },
+            {
+                "id": "BAAI/bge-m3",
+                "function_calling": None,
+                "metadata": {"provider": "cloud.ru", "type": "embedder", "name": "bge-m3"},
+            },
+        ]
+        conv_schema = _gigachat_config_option_schema(
+            hass,
+            is_new=False,
+            subentry_type="conversation",
+            options={"recommended": False},
+            entry_data={"cloud_ru_api_key": "cloud_secret"},
+            cloud_ru_live_models=live_models,
+        )
+        conv_model_sel = next(
+            v for k, v in conv_schema.items() if getattr(k, "schema", k) == "chat_model"
+        )
+        conv_vals = [opt["value"] for opt in conv_model_sel.config["options"]]
+        self.assertIn("ai-sage/GigaChat3-10B-A1.8B", conv_vals)
+        self.assertIn("qwen/qwen3.7-flash", conv_vals)
+        self.assertNotIn("GigaChat/GigaChat-4-708B-A41", conv_vals)
+        self.assertNotIn("auto", conv_vals)
+        self.assertNotIn("BAAI/bge-m3", conv_vals)
+
+        task_schema = _gigachat_config_option_schema(
+            hass,
+            is_new=False,
+            subentry_type="ai_task_data",
+            options={"recommended": False},
+            entry_data={"cloud_ru_api_key": "cloud_secret"},
+            cloud_ru_live_models=live_models,
+        )
+        task_model_sel = next(
+            v for k, v in task_schema.items() if getattr(k, "schema", k) == "chat_model"
+        )
+        task_vals = [opt["value"] for opt in task_model_sel.config["options"]]
+        self.assertIn("GigaChat/GigaChat-4-708B-A41", task_vals)
+        self.assertIn("auto", task_vals)
+        self.assertIn("qwen/qwen3.7-flash", task_vals)
+        self.assertNotIn("BAAI/bge-m3", task_vals)
+
+    def test_new_model_cost_estimates_and_vision_detection(self) -> None:
+        self.assertAlmostEqual(
+            estimate_gigachat_cost_rub("qwen/qwen3.7-flash", 2000, 1000, 1000),
+            (1000 * 5.34 + 1000 * 23.14) / 1_000_000.0,
+        )
+        self.assertEqual(
+            estimate_gigachat_cost_rub("GigaChat/GigaChat-4-708B-A41", 5000, 4000, 1000),
+            0.0,
+        )
+        self.assertAlmostEqual(
+            estimate_gigachat_cost_rub(
+                "vendor/custom-model",
+                2000,
+                1000,
+                1000,
+                custom_pricing={"vendor/custom-model": (10.0, 30.0)},
+            ),
+            40_000.0 / 1_000_000.0,
+        )
+        self.assertTrue(is_cloud_ru_vision_model("qwen/qwen3.7-flash"))
+        self.assertTrue(is_cloud_ru_vision_model("openai/gpt-6-luna"))
+        self.assertTrue(is_cloud_ru_vision_model("deepseek-ai/DeepSeek-V4.1-Flash-Latest"))
+        self.assertFalse(is_cloud_ru_vision_model("openai/gpt-oss-20b"))
+        self.assertFalse(is_cloud_ru_vision_model("Qwen/Qwen3-Coder-Next"))
+
+    async def test_cloud_ru_402_ttl_and_credentials_validation_allows_402_rejects_401(self) -> None:
+        rt = GigaChatRuntimeData()
+        sub = types.SimpleNamespace(
+            subentry_id="sub_1",
+            subentry_type="conversation",
+            title="GigaChat Conversation",
+            data={"llm_hass_api": ["assist"]},
+        )
+        entry = types.SimpleNamespace(
+            data={"cloud_ru_api_key": "cloud_secret"},
+            subentries={"sub_1": sub},
+            runtime_data=rt,
+        )
+        agent = GigaChatConversationEntity(entry, sub)
+        self.assertFalse(agent.is_cloud_ru_exhausted())
+        agent.mark_cloud_ru_exhausted()
+        self.assertTrue(agent.is_cloud_ru_exhausted())
+        rt.cloud_ru_exhausted_until = 1.0
+        self.assertFalse(agent.is_cloud_ru_exhausted())
+
+        class _FakeResp:
+            def __init__(self, status: int) -> None:
+                self.status = status
+
+            async def __aenter__(self) -> _FakeResp:
+                return self
+
+            async def __aexit__(self, *args: object) -> None:
+                return None
+
+        calls: list[tuple[str, str]] = []
+
+        class _FakeSession:
+            def post(self, url: str, **kwargs: object) -> _FakeResp:
+                calls.append(("POST", url))
+                auth = (kwargs.get("headers") or {}).get("Authorization", "")  # type: ignore[union-attr]
+                if "bad_key" in auth:
+                    return _FakeResp(401)
+                return _FakeResp(402)
+
+        orig_get_session = gc_config_flow.async_get_clientsession
+        gc_config_flow.async_get_clientsession = lambda *a, **k: _FakeSession()
+        try:
+            err_bad = await _async_validate_credentials(
+                object(), {"cloud_ru_api_key": "bad_key"}
+            )
+            self.assertEqual(err_bad, "invalid_auth")
+
+            err_402 = await _async_validate_credentials(
+                object(), {"cloud_ru_api_key": "valid_zero_balance_key"}
+            )
+            self.assertIsNone(err_402)
+
+            err_speech = await _async_validate_credentials(
+                object(),
+                {
+                    "cloud_ru_api_key": "valid_zero_balance_key",
+                    "speech_auth_key": "not_a_base64_sber_key",
+                },
+            )
+            self.assertEqual(err_speech, "invalid_auth")
+        finally:
+            gc_config_flow.async_get_clientsession = orig_get_session
+
+        self.assertTrue(any(u.endswith("/chat/completions") for _, u in calls))
+
+    async def test_tts_skips_cached_unsupported_cloud_voices_and_conversation_streaming_flag(self) -> None:
+        sub = types.SimpleNamespace(
+            subentry_id="sub_tts_2",
+            subentry_type="tts",
+            title="SaluteSpeech TTS",
+            data={},
+        )
+        entry = types.SimpleNamespace(
+            data={"cloud_ru_api_key": "cloud_secret"},
+            subentries={"sub_tts_2": sub},
+            runtime_data=GigaChatRuntimeData(),
+        )
+        tts_entity = SaluteSpeechTTSEntity(entry, sub)
+        self.assertFalse(GigaChatConversationEntity._attr_supports_streaming)
+
+        tts_entity._unsupported_cloud_voices.add("Tsb-Hesitating")
+        sent_voices: list[str] = []
+
+        class _FakeWS:
+            async def __aenter__(self) -> _FakeWS:
+                return self
+
+            async def __aexit__(self, *args: object) -> None:
+                return None
+
+            async def send_json(self, payload: dict) -> None:
+                sent_voices.append(payload["response"]["audio"]["output"]["voice"])
+
+            def __aiter__(self) -> _FakeWS:
+                self._items = [
+                    types.SimpleNamespace(type=2, data=b"\x00\x01" * 80),
+                    types.SimpleNamespace(
+                        type=1, data=json.dumps({"type": "response.done"})
+                    ),
+                ]
+                return self
+
+            async def __anext__(self) -> object:
+                if not self._items:
+                    raise StopAsyncIteration
+                return self._items.pop(0)
+
+        import aiohttp as _aio
+
+        orig_bin = getattr(_aio, "WSMsgType", None)
+        _aio.WSMsgType = types.SimpleNamespace(BINARY=2, TEXT=1, CLOSED=3, ERROR=4)  # type: ignore[attr-defined]
+        tts_entity._get_http_session = lambda **k: types.SimpleNamespace(  # type: ignore[method-assign]
+            ws_connect=lambda *a, **kw: _FakeWS()
+        )
+        try:
+            wav = await tts_entity._async_cloud_ru_realtime_tts("Привет", "Tsb-Hesitating")
+        finally:
+            if orig_bin is not None:
+                _aio.WSMsgType = orig_bin  # type: ignore[attr-defined]
+
+        self.assertIsNotNone(wav)
+        self.assertEqual(sent_voices, ["Bab-Freespeech"])
 
 
 if __name__ == "__main__":

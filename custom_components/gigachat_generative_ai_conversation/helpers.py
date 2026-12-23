@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import base64
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from io import BytesIO
 import logging
 import math
@@ -276,19 +276,185 @@ def format_structured_output_instruction(
         return ""
 
 
+TOOL_NAME_ALIASES: dict[str, tuple[str, ...]] = {
+    "HassMediaPlay": ("HassMediaUnpause",),
+    "HassMediaResume": ("HassMediaUnpause",),
+    "HassMediaUnpause": ("HassMediaResume", "HassMediaPlay"),
+    "HassMediaStop": ("HassMediaPause",),
+    "HassMediaNextTrack": ("HassMediaNext",),
+    "HassMediaPreviousTrack": ("HassMediaPrevious",),
+    "GetDateTime": ("HassGetCurrentTime", "HassGetCurrentDate"),
+}
+
+_PREFERRED_TOOL_PREFIXES = (
+    "intent__",
+    "assist__",
+    "homeassistant__",
+    "media_player__",
+    "light__",
+    "climate__",
+)
+
+
+def resolve_declared_tool_name(
+    raw_name: str, declared_names: Iterable[str]
+) -> str | None:
+    """Resolve an LLM-emitted tool name against declared tools (HA 2026.12+ domain__ prefixes)."""
+    cleaned = raw_name.strip()
+    if not cleaned:
+        return None
+    declared = [str(name) for name in declared_names if name]
+    if not declared:
+        return None
+
+    if cleaned in declared:
+        return cleaned
+
+    lower_cleaned = cleaned.lower()
+    for name in declared:
+        if name.lower() == lower_cleaned:
+            return name
+
+    tail = cleaned.rsplit("__", 1)[-1]
+    if "." in tail and "__" not in cleaned:
+        tail = tail.rsplit(".", 1)[-1]
+
+    for cand_tail in (tail, *TOOL_NAME_ALIASES.get(tail, ())):
+        if cand_tail in declared:
+            return cand_tail
+        matches = [
+            name
+            for name in declared
+            if name == cand_tail or name.endswith(f"__{cand_tail}")
+        ]
+        if not matches:
+            cand_lower = cand_tail.lower()
+            matches = [
+                name
+                for name in declared
+                if name.lower() == cand_lower
+                or name.lower().endswith(f"__{cand_lower}")
+            ]
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            for pref in _PREFERRED_TOOL_PREFIXES:
+                for match in matches:
+                    if match.startswith(pref):
+                        return match
+            return matches[0]
+
+    return None
+
+
+def build_smart_home_system_addon(declared_names: Iterable[str]) -> str:
+    """Build dynamic smart-home tool instructions using exact declared tool names."""
+    names = [str(name) for name in declared_names if name]
+    live_ctx = resolve_declared_tool_name("GetLiveContext", names)
+    control_samples = [
+        resolved
+        for sample in (
+            "HassTurnOn",
+            "HassTurnOff",
+            "HassLightSet",
+            "HassClimateSetTemperature",
+            "HassMediaPause",
+            "HassMediaUnpause",
+            "HassMediaNext",
+        )
+        if (resolved := resolve_declared_tool_name(sample, names)) is not None
+    ]
+
+    lines = [
+        "\n\nПРАВИЛА УПРАВЛЕНИЯ УМНЫМ ДОМОМ HOME ASSISTANT:",
+        "1. В статическом списке устройств нет текущих показаний датчиков.",
+    ]
+    if live_ctx:
+        lines.append(
+            f"2. При вопросах о температуре, влажности, CO2 или состоянии устройств "
+            f"сначала вызови функцию {live_ctx} без аргументов и назови точное значение из ответа."
+        )
+    if control_samples:
+        lines.append(
+            "3. Вызывай инструменты строго по их полному объявленному имени (включая префикс "
+            f"через двойное подчёркивание, например: {', '.join(control_samples)})."
+        )
+    else:
+        lines.append(
+            "3. Вызывай только инструменты из переданного списка строго по их полному имени."
+        )
+    lines.append(
+        "4. Не придумывай несуществующие функции, не вызывай одну и ту же функцию дважды подряд "
+        "с одинаковыми аргументами и отвечай естественной фразой на русском языке "
+        "(не отвечай одним словом вроде «done» или «ок»)."
+    )
+    return "\n".join(lines)
+
+
+def is_cloud_ru_vision_model(model_name: str) -> bool:
+    """Return True if a Cloud.ru model ID supports image inputs."""
+    ml = model_name.lower()
+    if "coder" in ml or "oss-" in ml or "glm-4.7" in ml or "glm-4.5" in ml:
+        return False
+    return any(
+        token in ml
+        for token in (
+            "qwen3.5",
+            "qwen3.6",
+            "qwen3.7-flash",
+            "qwen3.7-plus",
+            "qwen3.8",
+            "kimi",
+            "minimax",
+            "deepseek-v4.1-flash",
+            "deepseek-ocr",
+            "gpt-6",
+            "gpt-5",
+            "gpt-4o",
+            "gpt-4.1",
+            "claude-",
+            "glm-5v",
+            "glm-5.3-flash",
+            "glm-4.6v",
+            "mimo-v2",
+        )
+    )
+
+
 def estimate_gigachat_cost_rub(
     model_name: str,
     total_tokens: int,
     input_tokens: int = 0,
     output_tokens: int = 0,
+    custom_pricing: Mapping[str, tuple[float, float]] | None = None,
 ) -> float:
     """Estimate request cost in RUB based on Cloud.ru or Sber Studio reference pricing."""
     in_tok = input_tokens or total_tokens
     out_tok = output_tokens
+    if custom_pricing and model_name in custom_pricing:
+        in_rate, out_rate = custom_pricing[model_name]
+        return (in_tok * in_rate + out_tok * out_rate) / 1_000_000.0
+
     m_lower = model_name.lower()
-    if "/" in model_name:
+    if "/" in model_name or m_lower == "auto":
+        if m_lower == "auto" or "4-708b" in m_lower:
+            return 0.0
+        if "4-37b" in m_lower:
+            return (in_tok * 45.01 + out_tok * 185.06) / 1_000_000.0
+        if "qwen3.7-flash" in m_lower:
+            return (in_tok * 5.34 + out_tok * 23.14) / 1_000_000.0
+        if "gpt-oss-20b" in m_lower:
+            return (in_tok * 5.888 + out_tok * 27.4965) / 1_000_000.0
         if "3-10b" in m_lower:
             return (in_tok * 12.2 + out_tok * 12.2) / 1_000_000.0
+        if "glm-4.7-flash" in m_lower:
+            return (in_tok * 12.47 + out_tok * 71.2) / 1_000_000.0
+        if "gpt-6-luna" in m_lower:
+            return (in_tok * 17.8 + out_tok * 89.0) / 1_000_000.0
+        if "deepseek-v4.1-flash" in m_lower:
+            return (in_tok * 24.4122 + out_tok * 122.0) / 1_000_000.0
+        if "deepseek-ocr" in m_lower:
+            return (in_tok * 54.9 + out_tok * 61.0) / 1_000_000.0
         if "3-pro" in m_lower:
             return (in_tok * 73.03 + out_tok * 176.39) / 1_000_000.0
         if "3.5-432b" in m_lower:
@@ -339,7 +505,7 @@ def strip_markdown_code_fence(text: str) -> str:
 def _coerce_finite_prob(value: Any, *, allow_percent: bool = False) -> float:
     """Validate and convert a probability value into a finite float."""
     if isinstance(value, bool):
-        raise ValueError("Probability cannot be boolean")
+        raise TypeError("Probability cannot be boolean")
     if isinstance(value, str):
         raw = value.strip()
         if raw.endswith("%"):
@@ -349,7 +515,7 @@ def _coerce_finite_prob(value: Any, *, allow_percent: bool = False) -> float:
     elif isinstance(value, (int, float)):
         num = float(value)
     else:
-        raise ValueError(f"Probability must be a number, got {type(value).__name__}")
+        raise TypeError(f"Probability must be a number, got {type(value).__name__}")
 
     if not math.isfinite(num):
         raise ValueError("Probability must be finite")

@@ -63,11 +63,23 @@ SALUTE_SPEECH_SCOPES = [
 
 DEFAULT_PROMPT = (
     "Ты голосовой помощник умного дома Home Assistant.\n"
-    "Отвечай коротко, естественно и по делу обычным текстом на русском языке.\n"
-    "В системном списке устройств нет текущих показаний: при любом вопросе "
-    "о температуре, влажности или состоянии датчиков сначала вызови "
-    "GetLiveContext (или homeassistant__GetLiveContext) и назови точное значение.\n"
-    "Для управления светом и техникой вызывай инструменты HassTurnOn / HassTurnOff."
+    "Отвечай коротко, естественно и по делу обычным текстом на русском языке "
+    "(не отвечай одним словом вроде «ок» или «done»).\n"
+    "В системном списке устройств нет текущих показаний датчиков: при любом вопросе "
+    "о температуре, влажности или состоянии устройств сначала вызови инструмент "
+    "живого контекста (например, homeassistant__GetLiveContext) и назови точное значение.\n"
+    "Вызывай только инструменты из переданного списка строго по их полному имени "
+    "(включая префикс домена через двойное подчёркивание, если он указан)."
+)
+
+CLOUD_RU_EXHAUSTED_TTL_SECONDS = 300.0
+CLOUD_RU_VALIDATION_MODEL = "ai-sage/GigaChat3-10B-A1.8B"
+NON_TOOL_CLOUD_MODELS: frozenset[str] = frozenset(
+    {
+        "auto",
+        "GigaChat/GigaChat-4-708B-A41",
+        "deepseek-ai/DeepSeek-OCR-2",
+    }
 )
 
 DEFAULT_CHAT_MODEL = "GigaChat-2-Pro"
@@ -93,30 +105,38 @@ CHAT_MODELS = [
     "GigaChat-2",
     "GigaChat",
     "GigaChat/GigaChat-3-Pro",
-    "ai-sage/GigaChat3.5-432B-A28B-Reasoning",
+    "GigaChat/GigaChat-4-37B-A3",
     "ai-sage/GigaChat3-10B-A1.8B",
+    "ai-sage/GigaChat3.5-432B-A28B",
+    "qwen/qwen3.7-flash",
+    "openai/gpt-oss-20b",
+    "z-ai/glm-4.7-flash",
+    "openai/gpt-6-luna",
+    "deepseek-ai/DeepSeek-V4.1-Flash-Latest",
     "Qwen/Qwen3.6-35B-A3B",
     "Qwen/Qwen3.5-397B-A17B",
-    "moonshotai/Kimi-K2.6",
     "MiniMaxAI/MiniMax-M3",
-    "deepseek-ai/DeepSeek-V4-Pro",
-    "zai-org/GLM-5.1",
     "openai/gpt-oss-120b",
     "Qwen/Qwen3-Coder-Next",
+    "GigaChat/GigaChat-4-708B-A41",
 ]
 
 CHAT_MODEL_LABELS: dict[str, str] = {
     "GigaChat/GigaChat-3-Pro": "GigaChat 3 Pro [Cloud.ru]",
-    "ai-sage/GigaChat3.5-432B-A28B-Reasoning": "GigaChat 3.5 432B Reasoning [Cloud.ru]",
-    "ai-sage/GigaChat3-10B-A1.8B": "GigaChat 3 10B [Cloud.ru]",
+    "GigaChat/GigaChat-4-37B-A3": "GigaChat 4 37B Reasoning [Cloud.ru]",
+    "ai-sage/GigaChat3-10B-A1.8B": "GigaChat 3 10B (Budget) [Cloud.ru]",
+    "ai-sage/GigaChat3.5-432B-A28B": "GigaChat 3.5 432B [Cloud.ru]",
+    "qwen/qwen3.7-flash": "Qwen 3.7 Flash Vision (Budget) [Cloud.ru]",
+    "openai/gpt-oss-20b": "GPT OSS 20B (Budget) [Cloud.ru]",
+    "z-ai/glm-4.7-flash": "GLM 4.7 Flash (Budget) [Cloud.ru]",
+    "openai/gpt-6-luna": "GPT-6 Luna Vision [Cloud.ru]",
+    "deepseek-ai/DeepSeek-V4.1-Flash-Latest": "DeepSeek V4.1 Flash Vision [Cloud.ru]",
     "Qwen/Qwen3.6-35B-A3B": "Qwen 3.6 35B Vision [Cloud.ru]",
     "Qwen/Qwen3.5-397B-A17B": "Qwen 3.5 397B Vision [Cloud.ru]",
-    "moonshotai/Kimi-K2.6": "Kimi K2.6 Vision [Cloud.ru]",
     "MiniMaxAI/MiniMax-M3": "MiniMax M3 Vision [Cloud.ru]",
-    "deepseek-ai/DeepSeek-V4-Pro": "DeepSeek V4 Pro [Cloud.ru]",
-    "zai-org/GLM-5.1": "GLM 5.1 (1M) [Cloud.ru]",
     "openai/gpt-oss-120b": "GPT OSS 120B [Cloud.ru]",
     "Qwen/Qwen3-Coder-Next": "Qwen 3 Coder Next [Cloud.ru]",
+    "GigaChat/GigaChat-4-708B-A41": "GigaChat 4 708B (AI Task, 0 RUB) [Cloud.ru]",
     "GigaChat-3-Ultra": "GigaChat 3 Ultra [Sber Studio]",
     "GigaChat-2-Pro": "GigaChat 2 Pro (Vision) [Sber Studio]",
     "GigaChat-2-Max": "GigaChat 2 Max (Vision) [Sber Studio]",

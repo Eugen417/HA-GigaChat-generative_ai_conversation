@@ -88,6 +88,7 @@
           "data_description": {
             "prompt": "System instructions for the assistant (supports Home Assistant templates).",
             "llm_hass_api": "**Device control** works everywhere, including ESPHome/Wyoming voice satellites. Admin-only tools (**Home Assistant**, **HA-MCP**) run in browser/app chats and are automatically skipped on voice satellites.",
+            "recommended": "Uncheck to choose a specific model, temperature, and token limit.",
             "auto_fallback": "Switch to a backup model if the primary model runs out of quota or fails."
           }
         }
@@ -154,6 +155,7 @@
             "max_tokens": "Maximum response tokens"
           },
           "data_description": {
+            "recommended": "Uncheck to choose a specific text or Vision model, temperature, and token limit.",
             "auto_fallback": "Switch to a backup model if the selected model runs out of quota or fails."
           }
         }
@@ -177,6 +179,7 @@
             "image_model": "Image model (Kandinsky 3.1)"
           },
           "data_description": {
+            "recommended": "Uncheck to choose a specific GigaChat image generation model.",
             "auto_fallback": "Switch to a backup GigaChat model if the primary one is unavailable."
           }
         }
@@ -202,6 +205,7 @@
             "max_tokens": "Maximum response tokens"
           },
           "data_description": {
+            "recommended": "Uncheck to choose a specific evaluation model, temperature, and token limit.",
             "chat_model": "Used for `ai_task.evaluate` (Decisions). Camera snapshots automatically use a Vision-capable model.",
             "temperature": "Default `0.0` for consistent decisions."
           }
