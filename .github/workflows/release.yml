@@ -9,6 +9,7 @@ on:
 jobs:
   release:
     name: Create Release
+    if: github.server_url == 'https://github.com'
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -360,6 +360,9 @@ from custom_components.gigachat_generative_ai_conversation.config_flow import ( 
 from custom_components.gigachat_generative_ai_conversation.const import (  # noqa: E402
     DEFAULT_PROMPT,
     DEFAULT_STT_LANGUAGE,
+    GIGACHAT_BASE_URL,
+    GIGACHAT_LEGACY_BASE_URL,
+    GIGACHAT_USER_AGENT,
     STT_LANGUAGES,
     STT_SUPPORTED_LANGUAGES,
     get_recommended_model,
@@ -1151,6 +1154,119 @@ class TestV133Regressions(unittest.IsolatedAsyncioTestCase):
             [m["name"] for m in sber_msgs if m["role"] == "function"],
             ["plex_mcp__search", "play_media"],
         )
+
+    async def test_sber_studio_uses_api_giga_chat_user_agent_and_retries_502(self) -> None:
+        from homeassistant.components import conversation
+
+        self.assertEqual(GIGACHAT_BASE_URL, "https://api.giga.chat/v1")
+        self.assertEqual(
+            GIGACHAT_LEGACY_BASE_URL,
+            "https://gigachat.devices.sberbank.ru/api/v1",
+        )
+
+        sub = types.SimpleNamespace(
+            subentry_id="sub_sber_502",
+            subentry_type="conversation",
+            title="GigaChat Conversation",
+            data={"recommended": False, "chat_model": "GigaChat-2-Pro"},
+        )
+        entry = types.SimpleNamespace(
+            data={"auth_key": "dGVzdF9jbGllbnRfaWRfMTIzNDU6dGVzdF9zZWNyZXRfMTIzNDU="},
+            subentries={"sub_sber_502": sub},
+            runtime_data=GigaChatRuntimeData(),
+        )
+        agent = GigaChatConversationEntity(entry, sub)
+        agent.hass = None
+        agent.entity_id = "conversation.gigachat"
+
+        hdrs = agent._sber_headers("tok123", content_type="application/json")
+        self.assertEqual(hdrs["User-Agent"], GIGACHAT_USER_AGENT)
+        self.assertEqual(hdrs["Authorization"], "Bearer tok123")
+
+        calls: list[tuple[str, str]] = []
+        responses = [
+            (502, "<html>502 Bad Gateway</html>"),
+            (502, "<html>502 Bad Gateway</html>"),
+            (
+                200,
+                {
+                    "choices": [{"message": {"role": "assistant", "content": "Готово"}}],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+                },
+            ),
+        ]
+
+        class _FakeResp:
+            def __init__(self, status: int, body: object) -> None:
+                self.status = status
+                self._body = body
+
+            async def __aenter__(self) -> _FakeResp:
+                return self
+
+            async def __aexit__(self, *args: object) -> None:
+                return None
+
+            async def text(self) -> str:
+                return str(self._body)
+
+            async def json(self) -> object:
+                return self._body
+
+        class _FakeSession:
+            def post(self, url: str, **kwargs: object) -> _FakeResp:
+                ua = (kwargs.get("headers") or {}).get("User-Agent", "")  # type: ignore[union-attr]
+                calls.append((url, ua))
+                st, body = responses.pop(0)
+                return _FakeResp(st, body)
+
+        async def _fake_token(*a: object, **kw: object) -> str:
+            return "tok123"
+
+        async def _fake_balance(*a: object, **kw: object) -> dict[str, int]:
+            return {}
+
+        added: list[object] = []
+
+        class _FakeChatLog:
+            llm_api = None
+            unresponded_tool_results = False
+            content = [conversation.UserContent("Привет")]
+
+            async def async_add_assistant_content(self, item: object):
+                added.append(item)
+                if False:
+                    yield item
+
+        import asyncio as _aio
+        import custom_components.gigachat_generative_ai_conversation.entity as gc_entity
+
+        orig_sleep = gc_entity.asyncio.sleep
+
+        async def _no_sleep(_: float) -> None:
+            return None
+
+        agent.async_get_access_token = _fake_token  # type: ignore[method-assign]
+        agent.async_get_sber_balance = _fake_balance  # type: ignore[method-assign]
+        agent._get_http_session = lambda **k: _FakeSession()  # type: ignore[method-assign]
+        gc_entity.asyncio.sleep = _no_sleep  # type: ignore[assignment]
+        try:
+            await agent._async_handle_chat_log(_FakeChatLog())  # type: ignore[arg-type]
+        finally:
+            gc_entity.asyncio.sleep = orig_sleep  # type: ignore[assignment]
+            _ = _aio
+
+        self.assertEqual(
+            [u for u, _ in calls],
+            [
+                "https://api.giga.chat/v1/chat/completions",
+                "https://api.giga.chat/v1/chat/completions",
+                "https://gigachat.devices.sberbank.ru/api/v1/chat/completions",
+            ],
+        )
+        self.assertTrue(all(ua == GIGACHAT_USER_AGENT for _, ua in calls))
+        self.assertEqual(len(added), 1)
+        self.assertEqual(added[0].content, "Готово")  # type: ignore[attr-defined]
 
 
 if __name__ == "__main__":

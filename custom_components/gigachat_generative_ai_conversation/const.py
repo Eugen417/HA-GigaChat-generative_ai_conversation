@@ -285,8 +285,13 @@ RECOMMENDED_EVALUATE_OPTIONS: dict[str, Any] = {
 
 CLOUD_RU_BASE_URL = "https://foundation-models.api.cloud.ru/v1"
 OAUTH_URL = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"
-GIGACHAT_BASE_URL = "https://gigachat.devices.sberbank.ru/api/v1"
-GIGACHAT_ULTRA_BASE_URL = "https://api.giga.chat/v1"
+# Sber Studio migrated all active token packages and models to api.giga.chat/v1;
+# keep the legacy devices.sberbank.ru endpoint only as a transient fallback.
+GIGACHAT_BASE_URL = "https://api.giga.chat/v1"
+GIGACHAT_LEGACY_BASE_URL = "https://gigachat.devices.sberbank.ru/api/v1"
+GIGACHAT_ULTRA_BASE_URL = GIGACHAT_BASE_URL
+GIGACHAT_USER_AGENT = "HomeAssistant-GigaChat-AI"
+SBER_TRANSIENT_HTTP_STATUSES: tuple[int, ...] = (500, 502, 503, 504)
 SALUTE_SPEECH_TTS_URL = "https://smartspeech.sber.ru/rest/v1/text:synthesize"
 SALUTE_SPEECH_STT_URL = "https://smartspeech.sber.ru/rest/v1/speech:recognize"
 

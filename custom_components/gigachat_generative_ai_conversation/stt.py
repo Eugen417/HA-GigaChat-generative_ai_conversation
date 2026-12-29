@@ -341,10 +341,7 @@ class SaluteSpeechSTTEntity(SpeechToTextEntity, GigaChatBaseLLMEntity):
 
             async with session.post(
                 f"{GIGACHAT_BASE_URL}/files",
-                headers={
-                    "Authorization": f"Bearer {token}",
-                    "Accept": "application/json",
-                },
+                headers=self._sber_headers(token),
                 data=form,
                 ssl=self.verify_ssl,
                 timeout=aiohttp.ClientTimeout(total=30),
@@ -388,11 +385,7 @@ class SaluteSpeechSTTEntity(SpeechToTextEntity, GigaChatBaseLLMEntity):
                 }
                 async with session.post(
                     f"{GIGACHAT_BASE_URL}/chat/completions",
-                    headers={
-                        "Authorization": f"Bearer {token}",
-                        "Content-Type": "application/json",
-                        "Accept": "application/json",
-                    },
+                    headers=self._sber_headers(token, content_type="application/json"),
                     json=payload,
                     ssl=self.verify_ssl,
                     timeout=aiohttp.ClientTimeout(total=30),
@@ -417,10 +410,7 @@ class SaluteSpeechSTTEntity(SpeechToTextEntity, GigaChatBaseLLMEntity):
             try:
                 async with session.post(
                     f"{GIGACHAT_BASE_URL}/files/{file_id}/delete",
-                    headers={
-                        "Authorization": f"Bearer {token}",
-                        "Accept": "application/json",
-                    },
+                    headers=self._sber_headers(token),
                     ssl=self.verify_ssl,
                     timeout=aiohttp.ClientTimeout(total=10),
                 ):

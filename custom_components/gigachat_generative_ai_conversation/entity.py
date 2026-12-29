@@ -48,10 +48,12 @@ from .const import (
     DEFAULT_VERIFY_SSL,
     DOMAIN,
     GIGACHAT_BASE_URL,
-    GIGACHAT_ULTRA_BASE_URL,
+    GIGACHAT_LEGACY_BASE_URL,
+    GIGACHAT_USER_AGENT,
     OAUTH_URL,
     RECOMMENDED_MAX_TOKENS,
     RECOMMENDED_TEMPERATURE,
+    SBER_TRANSIENT_HTTP_STATUSES,
     SUBENTRY_TYPE_AI_TASK_DATA,
     SUBENTRY_TYPE_AI_TASK_EVALUATE,
     SUBENTRY_TYPE_AI_TASK_IMAGE,
@@ -655,8 +657,25 @@ class GigaChatBaseLLMEntity(Entity):
                     translation_placeholders={"details": str(err)},
                 ) from err
 
+    def _sber_headers(
+        self,
+        token: str,
+        *,
+        content_type: str | None = None,
+        accept: str = "application/json",
+    ) -> dict[str, str]:
+        """Build Sber GigaChat API headers including User-Agent required by api.giga.chat."""
+        headers: dict[str, str] = {
+            "Authorization": f"Bearer {token}",
+            "Accept": accept,
+            "User-Agent": GIGACHAT_USER_AGENT,
+        }
+        if content_type:
+            headers["Content-Type"] = content_type
+        return headers
+
     async def async_get_sber_balance(self, token: str) -> dict[str, int]:
-        """Fetch remaining token quotas from Sber Studio GET /api/v1/balance (cached for 5 min)."""
+        """Fetch remaining token quotas from Sber Studio GET /v1/balance (cached for 5 min)."""
         if not self.auth_key or not token:
             return {}
         now = time.time()
@@ -671,10 +690,7 @@ class GigaChatBaseLLMEntity(Entity):
             session = self._get_http_session(use_sber_ssl=True)
             async with session.get(
                 f"{GIGACHAT_BASE_URL}/balance",
-                headers={
-                    "Authorization": f"Bearer {token}",
-                    "Accept": "application/json",
-                },
+                headers=self._sber_headers(token),
                 ssl=self.verify_ssl,
                 timeout=aiohttp.ClientTimeout(total=10),
             ) as resp:
@@ -1128,44 +1144,68 @@ class GigaChatBaseLLMEntity(Entity):
                                 "none" if force_no_tools else "auto"
                             )
 
-                        base_urls = (
-                            (GIGACHAT_ULTRA_BASE_URL, GIGACHAT_BASE_URL)
-                            if "ultra" in candidate.lower()
-                            else (GIGACHAT_BASE_URL, GIGACHAT_ULTRA_BASE_URL)
-                        )
+                        base_urls = (GIGACHAT_BASE_URL, GIGACHAT_LEGACY_BASE_URL)
+                        last_conn_err: Exception | None = None
 
-                        for base_url in base_urls:
+                        for base_idx, base_url in enumerate(base_urls):
                             for attempt in range(2):
-                                headers = {
-                                    "Authorization": f"Bearer {token}",
-                                    "Content-Type": "application/json",
-                                    "Accept": "application/json",
-                                }
-                                async with session.post(
-                                    f"{base_url}/chat/completions",
-                                    headers=headers,
-                                    json=payload,
-                                    ssl=self.verify_ssl,
-                                    timeout=aiohttp.ClientTimeout(total=60),
-                                ) as resp:
-                                    if resp.status == 401 and attempt == 0:
-                                        token = await self.async_get_access_token(
-                                            is_speech=False, force_refresh=True
-                                        )
-                                        continue
-                                    if resp.status == 200:
-                                        res_data = await resp.json()
-                                        used_model = candidate
+                                headers = self._sber_headers(
+                                    token, content_type="application/json"
+                                )
+                                try:
+                                    async with session.post(
+                                        f"{base_url}/chat/completions",
+                                        headers=headers,
+                                        json=payload,
+                                        ssl=self.verify_ssl,
+                                        timeout=aiohttp.ClientTimeout(total=60),
+                                    ) as resp:
+                                        if resp.status == 401 and attempt == 0:
+                                            token = await self.async_get_access_token(
+                                                is_speech=False, force_refresh=True
+                                            )
+                                            continue
+                                        if resp.status == 200:
+                                            res_data = await resp.json()
+                                            used_model = candidate
+                                            break
+                                        last_status = resp.status
+                                        last_err = await resp.text()
+                                        if (
+                                            last_status in SBER_TRANSIENT_HTTP_STATUSES
+                                            and attempt == 0
+                                        ):
+                                            await asyncio.sleep(0.8)
+                                            continue
                                         break
-                                    last_status = resp.status
-                                    last_err = await resp.text()
-                                    break
+                                except (aiohttp.ClientError, TimeoutError) as err:
+                                    last_conn_err = err
+                                    if base_idx + 1 < len(base_urls):
+                                        _LOGGER.debug(
+                                            "Sber GigaChat %s connection failed (%s); trying fallback endpoint",
+                                            base_url,
+                                            err,
+                                        )
+                                        break
+                                    raise
 
-                            if res_data is not None or last_status != 404:
+                            if res_data is not None:
+                                break
+                            if (
+                                last_conn_err is None
+                                and last_status
+                                not in (404, *SBER_TRANSIENT_HTTP_STATUSES)
+                            ):
                                 break
                         if res_data is not None:
                             break
-                        if last_status not in (402, 404, 413, 422):
+                        if last_status not in (
+                            402,
+                            404,
+                            413,
+                            422,
+                            *SBER_TRANSIENT_HTTP_STATUSES,
+                        ):
                             break
 
                     if res_data is not None or last_status not in (402, 413):
@@ -1174,7 +1214,12 @@ class GigaChatBaseLLMEntity(Entity):
                         break
 
                 if res_data is None:
-                    _LOGGER.error("GigaChat API error %s: %s", last_status, last_err)
+                    _LOGGER.error(
+                        "GigaChat API error %s for model %s: %s",
+                        last_status,
+                        candidate_models[0],
+                        last_err[:300],
+                    )
                     raise HomeAssistantError(
                         translation_domain=DOMAIN,
                         translation_key="api_error",
