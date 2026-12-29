@@ -64,7 +64,7 @@ SALUTE_SPEECH_SCOPES = [
 DEFAULT_PROMPT = (
     "Ты голосовой помощник умного дома Home Assistant.\n"
     "Отвечай коротко, естественно и по делу обычным текстом на русском языке "
-    "(не отвечай одним словом вроде «ок» или «done»).\n"
+    "(отвечай понятной фразой, например «Готово» или «Включила свет», без односложных отписок).\n"
     "В системном списке устройств нет текущих показаний датчиков: при любом вопросе "
     "о температуре, влажности или состоянии устройств сначала вызови инструмент "
     "живого контекста (например, homeassistant__GetLiveContext) и назови точное значение.\n"
@@ -89,7 +89,7 @@ DEFAULT_IMAGE_MODEL = "GigaChat-2"
 DEFAULT_VISION_MODEL = "Qwen/Qwen3.6-35B-A3B"
 DEFAULT_SBER_VISION_MODEL = "GigaChat-2-Max"
 DEFAULT_STT_MODEL = "GigaChat/GigaASR"
-DEFAULT_STT_LANGUAGE = "ru-RU"
+DEFAULT_STT_LANGUAGE = "ru"
 DEFAULT_TTS_MODEL = "GigaChat/SaluteSpeech"
 DEFAULT_TTS_VOICE = "Bab-Freespeech"
 
@@ -167,10 +167,28 @@ STT_MODELS = [
 ]
 
 STT_LANGUAGES = [
+    "ru",
+    "en",
+    "kk",
+]
+
+# Short codes first so HA Assist Pipelines default to "ru" (which matches
+# core conversation translations like «Готово» instead of falling back to "Done"),
+# while keeping regional codes for backward compatibility with existing pipelines.
+STT_SUPPORTED_LANGUAGES = [
+    "ru",
     "ru-RU",
+    "en",
     "en-US",
+    "kk",
     "kk-KZ",
 ]
+
+LEGACY_STT_LANGUAGE_MAP: dict[str, str] = {
+    "ru-RU": "ru",
+    "en-US": "en",
+    "kk-KZ": "kk",
+}
 
 TTS_MODELS = [
     "GigaChat/SaluteSpeech",
@@ -267,8 +285,13 @@ RECOMMENDED_EVALUATE_OPTIONS: dict[str, Any] = {
 
 CLOUD_RU_BASE_URL = "https://foundation-models.api.cloud.ru/v1"
 OAUTH_URL = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"
-GIGACHAT_BASE_URL = "https://gigachat.devices.sberbank.ru/api/v1"
-GIGACHAT_ULTRA_BASE_URL = "https://api.giga.chat/v1"
+# Sber Studio migrated all active token packages and models to api.giga.chat/v1;
+# keep the legacy devices.sberbank.ru endpoint only as a transient fallback.
+GIGACHAT_BASE_URL = "https://api.giga.chat/v1"
+GIGACHAT_LEGACY_BASE_URL = "https://gigachat.devices.sberbank.ru/api/v1"
+GIGACHAT_ULTRA_BASE_URL = GIGACHAT_BASE_URL
+GIGACHAT_USER_AGENT = "HomeAssistant-GigaChat-AI"
+SBER_TRANSIENT_HTTP_STATUSES: tuple[int, ...] = (500, 502, 503, 504)
 SALUTE_SPEECH_TTS_URL = "https://smartspeech.sber.ru/rest/v1/text:synthesize"
 SALUTE_SPEECH_STT_URL = "https://smartspeech.sber.ru/rest/v1/speech:recognize"
 

@@ -9,6 +9,7 @@ on:
 jobs:
   release:
     name: Create Release
+    if: github.server_url == 'https://github.com'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -20,12 +21,23 @@ jobs:
           cd custom_components/gigachat_generative_ai_conversation
           zip -r "${GITHUB_WORKSPACE}/gigachat_generative_ai_conversation.zip" . -x "*/__pycache__/*" "*.pyc" "*.DS_Store"
 
+      - name: Determine release flags
+        id: meta
+        run: |
+          if echo "${GITHUB_REF_NAME}" | grep -Eq '(a|b|rc)[0-9]*$'; then
+            echo "prerelease=true" >> "${GITHUB_OUTPUT}"
+            echo "make_latest=false" >> "${GITHUB_OUTPUT}"
+          else
+            echo "prerelease=false" >> "${GITHUB_OUTPUT}"
+            echo "make_latest=true" >> "${GITHUB_OUTPUT}"
+          fi
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: gigachat_generative_ai_conversation.zip
           generate_release_notes: true
-          prerelease: false
-          make_latest: true
+          prerelease: ${{ steps.meta.outputs.prerelease }}
+          make_latest: ${{ steps.meta.outputs.make_latest }}
 
 

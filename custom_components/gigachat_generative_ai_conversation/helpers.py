@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 from collections.abc import Callable, Iterable, Mapping
+import hashlib
 from io import BytesIO
 import logging
 import math
@@ -295,6 +296,117 @@ _PREFERRED_TOOL_PREFIXES = (
     "climate__",
 )
 
+MAX_API_TOOL_NAME_LENGTH = 64
+_INVALID_TOOL_NAME_CHARS_RE = re.compile(r"[^A-Za-z0-9_]")
+
+
+def sanitize_api_tool_name(
+    name: str, *, max_length: int = MAX_API_TOOL_NAME_LENGTH
+) -> str:
+    """Convert an HA tool name into a strict [A-Za-z_][A-Za-z0-9_]* API function name.
+
+    Home Assistant MCP and MergedAPI prefixes use hyphens (e.g.
+    ``music-assistant__play_media``), which Cloud.ru and Sber Studio reject
+    with HTTP 400. Standard HA names without invalid characters pass through
+    unchanged.
+    """
+    raw = name.strip()
+    cleaned = _INVALID_TOOL_NAME_CHARS_RE.sub("_", raw)
+    if not cleaned:
+        cleaned = "tool"
+    if cleaned[0].isdigit():
+        cleaned = f"_{cleaned}"
+    if len(cleaned) <= max_length:
+        return cleaned
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:8]
+    keep = max(1, max_length - len(digest) - 1)
+    return f"{cleaned[:keep]}_{digest}"
+
+
+def build_tool_name_maps(
+    ha_tool_names: Iterable[str],
+    *,
+    max_length: int = MAX_API_TOOL_NAME_LENGTH,
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Build a collision-free bidirectional (ha_to_wire, wire_to_ha) tool name map."""
+    ordered_names: list[str] = []
+    seen: set[str] = set()
+    for raw_name in ha_tool_names:
+        ha_name = str(raw_name)
+        if ha_name and ha_name not in seen:
+            seen.add(ha_name)
+            ordered_names.append(ha_name)
+
+    assigned_ha_to_wire: dict[str, str] = {}
+    wire_to_ha: dict[str, str] = {}
+
+    # First reserve names that are already valid verbatim so native names never shift.
+    for ha_name in ordered_names:
+        candidate = sanitize_api_tool_name(ha_name, max_length=max_length)
+        if candidate == ha_name and candidate not in wire_to_ha:
+            assigned_ha_to_wire[ha_name] = candidate
+            wire_to_ha[candidate] = ha_name
+
+    # Next assign sanitized names, appending a deterministic hash on collision.
+    for ha_name in ordered_names:
+        if ha_name in assigned_ha_to_wire:
+            continue
+        base = sanitize_api_tool_name(ha_name, max_length=max_length)
+        candidate = base
+        if candidate in wire_to_ha:
+            digest = hashlib.sha256(ha_name.encode("utf-8")).hexdigest()[:8]
+            keep = max(1, max_length - len(digest) - 1)
+            candidate = f"{base[:keep]}_{digest}"
+            counter = 2
+            while candidate in wire_to_ha:
+                suffix = f"_{digest}_{counter}"
+                keep_c = max(1, max_length - len(suffix))
+                candidate = f"{base[:keep_c]}{suffix}"
+                counter += 1
+        assigned_ha_to_wire[ha_name] = candidate
+        wire_to_ha[candidate] = ha_name
+
+    ha_to_wire = {ha_name: assigned_ha_to_wire[ha_name] for ha_name in ordered_names}
+    return ha_to_wire, wire_to_ha
+
+
+def resolve_tool_name_to_wire(
+    raw_name: str,
+    ha_to_wire: Mapping[str, str],
+    wire_to_ha: Mapping[str, str],
+) -> str | None:
+    """Map an HA or history tool name to the exact wire name declared to the LLM API."""
+    cleaned = raw_name.strip()
+    if not cleaned:
+        return None
+    if cleaned in ha_to_wire:
+        return ha_to_wire[cleaned]
+    if cleaned in wire_to_ha:
+        return cleaned
+    resolved_ha = resolve_declared_tool_name(cleaned, ha_to_wire.keys())
+    if resolved_ha is not None:
+        return ha_to_wire[resolved_ha]
+    return resolve_declared_tool_name(cleaned, wire_to_ha.keys())
+
+
+def resolve_tool_name_to_ha(
+    raw_name: str,
+    ha_to_wire: Mapping[str, str],
+    wire_to_ha: Mapping[str, str],
+) -> str | None:
+    """Map an LLM-emitted wire (or prompt-copied HA) tool name back to the HA tool name."""
+    cleaned = raw_name.strip()
+    if not cleaned:
+        return None
+    if cleaned in wire_to_ha:
+        return wire_to_ha[cleaned]
+    if cleaned in ha_to_wire:
+        return cleaned
+    resolved_wire = resolve_declared_tool_name(cleaned, wire_to_ha.keys())
+    if resolved_wire is not None:
+        return wire_to_ha[resolved_wire]
+    return resolve_declared_tool_name(cleaned, ha_to_wire.keys())
+
 
 def resolve_declared_tool_name(
     raw_name: str, declared_names: Iterable[str]
@@ -386,7 +498,7 @@ def build_smart_home_system_addon(declared_names: Iterable[str]) -> str:
     lines.append(
         "4. Не придумывай несуществующие функции, не вызывай одну и ту же функцию дважды подряд "
         "с одинаковыми аргументами и отвечай естественной фразой на русском языке "
-        "(не отвечай одним словом вроде «done» или «ок»)."
+        "(например, «Готово» или «Включила свет», без односложных отписок)."
     )
     return "\n".join(lines)
 

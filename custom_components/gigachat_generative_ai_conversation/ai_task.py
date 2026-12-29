@@ -33,9 +33,10 @@ from .const import (
     DEFAULT_VISION_MODEL,
     DOMAIN,
     GIGACHAT_BASE_URL,
-    GIGACHAT_ULTRA_BASE_URL,
+    GIGACHAT_USER_AGENT,
     RECOMMENDED_EVALUATE_MAX_TOKENS,
     RECOMMENDED_EVALUATE_TEMPERATURE,
+    SBER_TRANSIENT_HTTP_STATUSES,
     SUBENTRY_TYPE_AI_TASK_DATA,
     SUBENTRY_TYPE_AI_TASK_EVALUATE,
     SUBENTRY_TYPE_AI_TASK_IMAGE,
@@ -92,6 +93,7 @@ async def _async_upload_sber_image_with_retry(
             headers={
                 "Authorization": f"Bearer {token}",
                 "Accept": "application/json",
+                "User-Agent": GIGACHAT_USER_AGENT,
             },
             data=form,
             ssl=verify_ssl,
@@ -108,7 +110,7 @@ async def _async_upload_sber_image_with_retry(
                 return file_id
             last_status = upload_resp.status
             last_err = await upload_resp.text()
-            if last_status in (500, 502, 503, 504) and attempt == 0:
+            if last_status in SBER_TRANSIENT_HTTP_STATUSES and attempt == 0:
                 await asyncio.sleep(1.0)
                 continue
             break
@@ -441,23 +443,28 @@ class GigaChatAITaskEntity(ai_task.AITaskEntity, GigaChatBaseLLMEntity):
                     ],
                     "stream": False,
                 }
-                async with session.post(
-                    f"{GIGACHAT_BASE_URL}/chat/completions",
-                    headers={
-                        "Authorization": f"Bearer {token}",
-                        "Content-Type": "application/json",
-                        "Accept": "application/json",
-                    },
-                    json=payload,
-                    ssl=self.verify_ssl,
-                    timeout=aiohttp.ClientTimeout(total=60),
-                ) as resp:
-                    if resp.status == 200:
-                        res_data = await resp.json()
-                        used_model = candidate
+                for attempt in range(2):
+                    async with session.post(
+                        f"{GIGACHAT_BASE_URL}/chat/completions",
+                        headers=self._sber_headers(
+                            token, content_type="application/json"
+                        ),
+                        json=payload,
+                        ssl=self.verify_ssl,
+                        timeout=aiohttp.ClientTimeout(total=60),
+                    ) as resp:
+                        if resp.status == 200:
+                            res_data = await resp.json()
+                            used_model = candidate
+                            break
+                        last_status = resp.status
+                        last_err = await resp.text()
+                        if last_status in SBER_TRANSIENT_HTTP_STATUSES and attempt == 0:
+                            await asyncio.sleep(0.8)
+                            continue
                         break
-                    last_status = resp.status
-                    last_err = await resp.text()
+                if res_data is not None:
+                    break
 
             if res_data is None:
                 raise HomeAssistantError(
@@ -513,10 +520,7 @@ class GigaChatAITaskEntity(ai_task.AITaskEntity, GigaChatBaseLLMEntity):
                 try:
                     async with session.post(
                         f"{GIGACHAT_BASE_URL}/files/{fid}/delete",
-                        headers={
-                            "Authorization": f"Bearer {token}",
-                            "Accept": "application/json",
-                        },
+                        headers=self._sber_headers(token),
                         ssl=self.verify_ssl,
                         timeout=aiohttp.ClientTimeout(total=10),
                     ):
@@ -573,25 +577,28 @@ class GigaChatAITaskEntity(ai_task.AITaskEntity, GigaChatBaseLLMEntity):
                     ],
                     "function_call": "auto",
                 }
-                async with session.post(
-                    f"{GIGACHAT_BASE_URL}/chat/completions",
-                    headers={
-                        "Authorization": f"Bearer {token}",
-                        "Content-Type": "application/json",
-                        "Accept": "application/json",
-                    },
-                    json=payload,
-                    ssl=self.verify_ssl,
-                    timeout=aiohttp.ClientTimeout(total=120),
-                ) as resp:
-                    if resp.status == 200:
-                        res_data = await resp.json()
-                        used_model = candidate
+                for attempt in range(2):
+                    async with session.post(
+                        f"{GIGACHAT_BASE_URL}/chat/completions",
+                        headers=self._sber_headers(
+                            token, content_type="application/json"
+                        ),
+                        json=payload,
+                        ssl=self.verify_ssl,
+                        timeout=aiohttp.ClientTimeout(total=120),
+                    ) as resp:
+                        if resp.status == 200:
+                            res_data = await resp.json()
+                            used_model = candidate
+                            break
+                        last_status = resp.status
+                        last_err = await resp.text()
+                        if last_status in SBER_TRANSIENT_HTTP_STATUSES and attempt == 0:
+                            await asyncio.sleep(0.8)
+                            continue
                         break
-                    last_status = resp.status
-                    last_err = await resp.text()
-                    if last_status in (400, 401, 403):
-                        break
+                if res_data is not None or last_status in (400, 401, 403):
+                    break
 
             if res_data is None:
                 raise HomeAssistantError(
@@ -615,7 +622,7 @@ class GigaChatAITaskEntity(ai_task.AITaskEntity, GigaChatBaseLLMEntity):
             file_id = match.group(1)
             async with session.get(
                 f"{GIGACHAT_BASE_URL}/files/{file_id}/content",
-                headers={"Authorization": f"Bearer {token}", "Accept": "application/jpg"},
+                headers=self._sber_headers(token, accept="application/jpg"),
                 ssl=self.verify_ssl,
                 timeout=aiohttp.ClientTimeout(total=60),
             ) as file_resp:
@@ -895,11 +902,6 @@ class GigaChatAIEvaluationEntity(ai_task.AITaskEntity, GigaChatBaseLLMEntity):
             last_err = ""
 
             for candidate in candidates:
-                base_url = (
-                    GIGACHAT_ULTRA_BASE_URL
-                    if "ultra" in candidate.lower()
-                    else GIGACHAT_BASE_URL
-                )
                 payload = {
                     "model": candidate,
                     "messages": messages,
@@ -907,25 +909,30 @@ class GigaChatAIEvaluationEntity(ai_task.AITaskEntity, GigaChatBaseLLMEntity):
                     "max_tokens": max_tokens,
                     "stream": False,
                 }
-                async with session.post(
-                    f"{base_url}/chat/completions",
-                    headers={
-                        "Authorization": f"Bearer {token}",
-                        "Content-Type": "application/json",
-                        "Accept": "application/json",
-                    },
-                    json=payload,
-                    ssl=self.verify_ssl,
-                    timeout=aiohttp.ClientTimeout(total=90),
-                ) as resp:
-                    if resp.status == 200:
-                        res_data = await resp.json()
-                        effective_model = candidate
+                for attempt in range(2):
+                    async with session.post(
+                        f"{GIGACHAT_BASE_URL}/chat/completions",
+                        headers=self._sber_headers(
+                            token, content_type="application/json"
+                        ),
+                        json=payload,
+                        ssl=self.verify_ssl,
+                        timeout=aiohttp.ClientTimeout(total=90),
+                    ) as resp:
+                        if resp.status == 200:
+                            res_data = await resp.json()
+                            effective_model = candidate
+                            break
+                        last_status = resp.status
+                        last_err = await resp.text()
+                        if last_status in SBER_TRANSIENT_HTTP_STATUSES and attempt == 0:
+                            await asyncio.sleep(0.8)
+                            continue
                         break
-                    last_status = resp.status
-                    last_err = await resp.text()
-                    if last_status not in (402, 404, 422):
-                        break
+                if res_data is not None:
+                    break
+                if last_status not in (402, 404, 422, *SBER_TRANSIENT_HTTP_STATUSES):
+                    break
 
             if res_data is None:
                 raise HomeAssistantError(
@@ -964,7 +971,7 @@ class GigaChatAIEvaluationEntity(ai_task.AITaskEntity, GigaChatBaseLLMEntity):
                 try:
                     async with session.post(
                         f"{GIGACHAT_BASE_URL}/files/{fid}/delete",
-                        headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+                        headers=self._sber_headers(token),
                         ssl=self.verify_ssl,
                         timeout=aiohttp.ClientTimeout(total=10),
                     ):
