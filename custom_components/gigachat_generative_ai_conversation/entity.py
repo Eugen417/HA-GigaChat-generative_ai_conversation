@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Mapping
 import hashlib
 import logging
 import time
@@ -60,12 +60,15 @@ from .const import (
 )
 from .helpers import (
     build_smart_home_system_addon,
+    build_tool_name_maps,
     clean_auth_key,
     estimate_gigachat_cost_rub,
     format_structured_output_instruction,
     is_sber_studio_base64_key,
     normalize_gigachat_json_schema,
     resolve_declared_tool_name,
+    resolve_tool_name_to_ha,
+    resolve_tool_name_to_wire,
     schema_to_openapi,
 )
 
@@ -87,8 +90,9 @@ def _format_tool(
     tool: llm.Tool,
     custom_serializer: Callable[[Any], Any] | None,
     include_examples: bool = False,
+    wire_name: str | None = None,
 ) -> dict[str, Any]:
-    """Format tool specification for GigaChat API (`functions` array)."""
+    """Format tool specification for GigaChat / Cloud.ru API (`functions` / `tools`)."""
     schema: dict[str, Any] = {"type": "object", "properties": {}}
     try:
         raw_schema = schema_to_openapi(tool.parameters, custom_serializer)
@@ -99,7 +103,8 @@ def _format_tool(
     except Exception as err:  # noqa: BLE001
         _LOGGER.debug("Failed to convert tool schema for %s: %s", tool.name, err)
 
-    desc = tool.description or f"Вызов инструмента {tool.name}"
+    public_name = wire_name or tool.name
+    desc = tool.description or f"Вызов инструмента {public_name}"
     examples: list[dict[str, Any]] | None = None
     if "GetLiveContext" in tool.name:
         desc = (
@@ -116,7 +121,7 @@ def _format_tool(
         desc = f"Выключает устройство, свет или выключатель в умном доме. {desc}"
 
     func_spec: dict[str, Any] = {
-        "name": tool.name,
+        "name": public_name,
         "description": desc,
         "parameters": schema,
     }
@@ -146,11 +151,24 @@ def _build_gigachat_messages(
     has_tools: bool = False,
     state_ids: dict[str, str] | None = None,
     declared_tool_names: Collection[str] | None = None,
+    ha_to_wire: Mapping[str, str] | None = None,
+    wire_to_ha: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Convert ChatLog.content into GigaChat messages with strict function_call/function pairing."""
     system_parts: list[str] = []
     messages: list[dict[str, Any]] = []
     skipped_call_ids: set[str] = set()
+    use_maps = ha_to_wire is not None and wire_to_ha is not None
+    addon_names: Collection[str] = (
+        wire_to_ha.keys() if wire_to_ha is not None else (declared_tool_names or ())
+    )
+
+    def _to_wire(raw_name: str) -> str | None:
+        if use_maps:
+            return resolve_tool_name_to_wire(raw_name, ha_to_wire, wire_to_ha)  # type: ignore[arg-type]
+        if declared_tool_names is not None:
+            return resolve_declared_tool_name(raw_name, declared_tool_names)
+        return raw_name
 
     last_user_idx = 0
     for idx, item in enumerate(chat_contents):
@@ -187,11 +205,7 @@ def _build_gigachat_messages(
                 emitted_any = False
 
                 for tc in content.tool_calls:
-                    resolved_name = (
-                        resolve_declared_tool_name(tc.tool_name, declared_tool_names)
-                        if declared_tool_names is not None
-                        else tc.tool_name
-                    )
+                    resolved_name = _to_wire(tc.tool_name)
                     if resolved_name is None:
                         skipped_call_ids.add(tc.id)
                         continue
@@ -253,11 +267,7 @@ def _build_gigachat_messages(
             if content.tool_call_id in skipped_call_ids:
                 idx += 1
                 continue
-            resolved_tr_name = (
-                resolve_declared_tool_name(content.tool_name, declared_tool_names)
-                if declared_tool_names is not None
-                else content.tool_name
-            )
+            resolved_tr_name = _to_wire(content.tool_name)
             if resolved_tr_name is None:
                 idx += 1
                 continue
@@ -278,9 +288,7 @@ def _build_gigachat_messages(
         idx += 1
 
     if has_tools:
-        system_parts.append(
-            build_smart_home_system_addon(declared_tool_names or ())
-        )
+        system_parts.append(build_smart_home_system_addon(addon_names))
     if system_parts:
         messages.insert(0, {"role": "system", "content": "\n\n".join(system_parts)})
     return messages
@@ -290,11 +298,25 @@ def _build_openai_messages(
     chat_contents: list[conversation.Content],
     has_tools: bool = False,
     declared_tool_names: Collection[str] | None = None,
+    ha_to_wire: Mapping[str, str] | None = None,
+    wire_to_ha: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Convert ChatLog.content into OpenAI-compatible messages for Cloud.ru Foundation Models."""
     messages: list[dict[str, Any]] = []
     skipped_call_ids: set[str] = set()
-    addon = build_smart_home_system_addon(declared_tool_names or ()) if has_tools else ""
+    use_maps = ha_to_wire is not None and wire_to_ha is not None
+    addon_names: Collection[str] = (
+        wire_to_ha.keys() if wire_to_ha is not None else (declared_tool_names or ())
+    )
+    addon = build_smart_home_system_addon(addon_names) if has_tools else ""
+
+    def _to_wire(raw_name: str) -> str | None:
+        if use_maps:
+            return resolve_tool_name_to_wire(raw_name, ha_to_wire, wire_to_ha)  # type: ignore[arg-type]
+        if declared_tool_names is not None:
+            return resolve_declared_tool_name(raw_name, declared_tool_names)
+        return raw_name
+
     last_user_idx = 0
     for idx, item in enumerate(chat_contents):
         if isinstance(item, conversation.UserContent):
@@ -313,11 +335,7 @@ def _build_openai_messages(
             if content.tool_calls:
                 valid_tool_calls: list[dict[str, Any]] = []
                 for tc in content.tool_calls:
-                    resolved_name = (
-                        resolve_declared_tool_name(tc.tool_name, declared_tool_names)
-                        if declared_tool_names is not None
-                        else tc.tool_name
-                    )
+                    resolved_name = _to_wire(tc.tool_name)
                     if resolved_name is None:
                         skipped_call_ids.add(tc.id)
                         continue
@@ -350,11 +368,7 @@ def _build_openai_messages(
         elif isinstance(content, conversation.ToolResultContent):
             if content.tool_call_id in skipped_call_ids:
                 continue
-            if (
-                declared_tool_names is not None
-                and resolve_declared_tool_name(content.tool_name, declared_tool_names)
-                is None
-            ):
+            if _to_wire(content.tool_name) is None:
                 continue
             res_payload = _extract_tool_result_payload(
                 content,
@@ -687,6 +701,8 @@ class GigaChatBaseLLMEntity(Entity):
         max_tokens: int,
         tools: list[dict[str, Any]] | None,
         structure_instruction: str | None,
+        ha_to_wire: dict[str, str] | None = None,
+        wire_to_ha: dict[str, str] | None = None,
     ) -> None:
         """Handle chat log via Cloud.ru Evolution Foundation Models (OpenAI-compatible)."""
         openai_tools = (
@@ -697,6 +713,14 @@ class GigaChatBaseLLMEntity(Entity):
             if tools is not None
             else ([] if chat_log.llm_api else None)
         )
+        if ha_to_wire is None or wire_to_ha is None:
+            if chat_log.llm_api is not None:
+                ha_to_wire, wire_to_ha = build_tool_name_maps(
+                    tool.name for tool in chat_log.llm_api.tools
+                )
+            elif declared_names is not None:
+                ha_to_wire = {n: n for n in declared_names}
+                wire_to_ha = {n: n for n in declared_names}
         cloud_model = (
             model_name
             if ("/" in model_name or model_name == "auto")
@@ -725,6 +749,8 @@ class GigaChatBaseLLMEntity(Entity):
                 chat_log.content,
                 has_tools=bool(chat_log.llm_api),
                 declared_tool_names=declared_names,
+                ha_to_wire=ha_to_wire,
+                wire_to_ha=wire_to_ha,
             )
             if structure_instruction and messages:
                 messages[-1] = {
@@ -828,11 +854,16 @@ class GigaChatBaseLLMEntity(Entity):
                     raw_fn_name = str(fn.get("name") or "").strip()
                     if not raw_fn_name or chat_log.llm_api is None:
                         continue
-                    resolved_fn = (
-                        resolve_declared_tool_name(raw_fn_name, declared_names)
-                        if declared_names is not None
-                        else raw_fn_name
-                    )
+                    if ha_to_wire is not None and wire_to_ha is not None:
+                        resolved_fn = resolve_tool_name_to_ha(
+                            raw_fn_name, ha_to_wire, wire_to_ha
+                        )
+                    elif declared_names is not None:
+                        resolved_fn = resolve_declared_tool_name(
+                            raw_fn_name, declared_names
+                        )
+                    else:
+                        resolved_fn = raw_fn_name
                     if resolved_fn is None:
                         _LOGGER.warning(
                             "Ignoring undeclared tool call '%s' from Cloud.ru model %s",
@@ -913,21 +944,31 @@ class GigaChatBaseLLMEntity(Entity):
 
         def _build_tools(
             *, include_examples: bool, drop_get_datetime: bool
-        ) -> list[dict[str, Any]] | None:
+        ) -> tuple[list[dict[str, Any]] | None, dict[str, str], dict[str, str]]:
             if not chat_log.llm_api:
-                return None
+                return None, {}, {}
+            active_tools = [
+                tool
+                for tool in chat_log.llm_api.tools
+                if not (drop_get_datetime and "GetDateTime" in tool.name)
+            ]
+            if not active_tools:
+                return None, {}, {}
+            ha_to_wire, wire_to_ha = build_tool_name_maps(
+                tool.name for tool in active_tools
+            )
             items = [
                 _format_tool(
                     tool,
                     chat_log.llm_api.custom_serializer,
                     include_examples=include_examples,
+                    wire_name=ha_to_wire[tool.name],
                 )
-                for tool in chat_log.llm_api.tools
-                if not (drop_get_datetime and "GetDateTime" in tool.name)
+                for tool in active_tools
             ]
-            return items or None
+            return items or None, ha_to_wire, wire_to_ha
 
-        tools = _build_tools(
+        tools, ha_to_wire, wire_to_ha = _build_tools(
             include_examples=not use_cloud_ru,
             drop_get_datetime=not use_cloud_ru,
         )
@@ -951,6 +992,8 @@ class GigaChatBaseLLMEntity(Entity):
                     max_tokens,
                     tools,
                     structure_instruction,
+                    ha_to_wire=ha_to_wire if chat_log.llm_api else None,
+                    wire_to_ha=wire_to_ha if chat_log.llm_api else None,
                 )
                 return
             except HomeAssistantError as err:
@@ -964,7 +1007,7 @@ class GigaChatBaseLLMEntity(Entity):
                         model_name,
                         err,
                     )
-                    tools = _build_tools(
+                    tools, ha_to_wire, wire_to_ha = _build_tools(
                         include_examples=True,
                         drop_get_datetime=True,
                     )
@@ -985,6 +1028,8 @@ class GigaChatBaseLLMEntity(Entity):
             if tools is not None
             else ([] if chat_log.llm_api else None)
         )
+        sber_ha_to_wire = ha_to_wire if chat_log.llm_api else None
+        sber_wire_to_ha = wire_to_ha if chat_log.llm_api else None
         called_in_turn: set[str] = set()
         force_no_tools = False
 
@@ -994,6 +1039,8 @@ class GigaChatBaseLLMEntity(Entity):
                 has_tools=bool(chat_log.llm_api),
                 state_ids=self._functions_state_ids,
                 declared_tool_names=sber_declared_names,
+                ha_to_wire=sber_ha_to_wire,
+                wire_to_ha=sber_wire_to_ha,
             )
             if structure_instruction and messages:
                 messages[-1] = {
@@ -1191,13 +1238,21 @@ class GigaChatBaseLLMEntity(Entity):
                         if chat_log.llm_api is None:
                             force_no_tools = True
                         else:
-                            resolved_sber_fn = (
-                                resolve_declared_tool_name(
+                            if (
+                                sber_ha_to_wire is not None
+                                and sber_wire_to_ha is not None
+                            ):
+                                resolved_sber_fn = resolve_tool_name_to_ha(
+                                    raw_func_name,
+                                    sber_ha_to_wire,
+                                    sber_wire_to_ha,
+                                )
+                            elif sber_declared_names is not None:
+                                resolved_sber_fn = resolve_declared_tool_name(
                                     raw_func_name, sber_declared_names
                                 )
-                                if sber_declared_names is not None
-                                else raw_func_name
-                            )
+                            else:
+                                resolved_sber_fn = raw_func_name
                             if resolved_sber_fn is None:
                                 _LOGGER.warning(
                                     "Ignoring undeclared function_call '%s' from Sber model %s",

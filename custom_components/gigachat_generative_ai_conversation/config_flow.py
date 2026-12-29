@@ -84,6 +84,7 @@ from .const import (
     GIGACHAT_SCOPES,
     IMAGE_MODEL_LABELS,
     IMAGE_MODELS,
+    LEGACY_STT_LANGUAGE_MAP,
     NON_TOOL_CLOUD_MODELS,
     OAUTH_URL,
     RECOMMENDED_AI_TASK_IMAGE_OPTIONS,
@@ -893,6 +894,10 @@ def _gigachat_config_option_schema(
         default_stt = options.get(CONF_STT_MODEL, available_stt_models[0])
         if default_stt not in available_stt_models:
             default_stt = available_stt_models[0]
+        raw_stt_lang = str(options.get(CONF_STT_LANGUAGE, DEFAULT_STT_LANGUAGE))
+        default_stt_lang = LEGACY_STT_LANGUAGE_MAP.get(raw_stt_lang, raw_stt_lang)
+        if default_stt_lang not in STT_LANGUAGES:
+            default_stt_lang = DEFAULT_STT_LANGUAGE
         schema.update(
             {
                 _schema_opt(
@@ -907,7 +912,7 @@ def _gigachat_config_option_schema(
                 ),
                 _schema_opt(
                     CONF_STT_LANGUAGE,
-                    default=options.get(CONF_STT_LANGUAGE, DEFAULT_STT_LANGUAGE),
+                    default=default_stt_lang,
                 ): SelectSelector(
                     SelectSelectorConfig(
                         options=stt_lang_choices,

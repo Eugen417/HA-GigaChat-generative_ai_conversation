@@ -31,7 +31,7 @@ from .const import (
     DOMAIN,
     GIGACHAT_BASE_URL,
     SALUTE_SPEECH_STT_URL,
-    STT_LANGUAGES,
+    STT_SUPPORTED_LANGUAGES,
 )
 from .entity import GigaChatBaseLLMEntity
 
@@ -93,7 +93,7 @@ class SaluteSpeechSTTEntity(SpeechToTextEntity, GigaChatBaseLLMEntity):
     @property
     def supported_languages(self) -> list[str]:
         """Return a list of supported languages."""
-        return STT_LANGUAGES
+        return STT_SUPPORTED_LANGUAGES
 
     @property
     def supported_formats(self) -> list[AudioFormats]:

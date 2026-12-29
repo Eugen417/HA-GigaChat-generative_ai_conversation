@@ -358,6 +358,10 @@ from custom_components.gigachat_generative_ai_conversation.config_flow import ( 
     _gigachat_config_option_schema,
 )
 from custom_components.gigachat_generative_ai_conversation.const import (  # noqa: E402
+    DEFAULT_PROMPT,
+    DEFAULT_STT_LANGUAGE,
+    STT_LANGUAGES,
+    STT_SUPPORTED_LANGUAGES,
     get_recommended_model,
 )
 from custom_components.gigachat_generative_ai_conversation.conversation import (  # noqa: E402
@@ -366,11 +370,14 @@ from custom_components.gigachat_generative_ai_conversation.conversation import (
 from custom_components.gigachat_generative_ai_conversation.entity import (  # noqa: E402
     _build_gigachat_messages,
     _build_openai_messages,
+    _format_tool,
 )
 from custom_components.gigachat_generative_ai_conversation.helpers import (  # noqa: E402
+    MAX_API_TOOL_NAME_LENGTH,
     build_evaluation_json_schema,
     build_sber_eval_messages,
     build_smart_home_system_addon,
+    build_tool_name_maps,
     clean_auth_key,
     estimate_gigachat_cost_rub,
     extract_evaluation_observation,
@@ -379,8 +386,12 @@ from custom_components.gigachat_generative_ai_conversation.helpers import (  # n
     normalize_image_bytes,
     parse_and_validate_evaluation_answers,
     resolve_declared_tool_name,
+    resolve_tool_name_to_ha,
+    resolve_tool_name_to_wire,
+    sanitize_api_tool_name,
 )
 from custom_components.gigachat_generative_ai_conversation.stt import (  # noqa: E402
+    SaluteSpeechSTTEntity,
     _ensure_wav_header,
 )
 from custom_components.gigachat_generative_ai_conversation.tts import (  # noqa: E402
@@ -998,6 +1009,148 @@ class TestV132Regressions(unittest.IsolatedAsyncioTestCase):
 
         self.assertIsNotNone(wav)
         self.assertEqual(sent_voices, ["Bab-Freespeech"])
+
+
+class TestV133Regressions(unittest.IsolatedAsyncioTestCase):
+    """Regression suite for 1.3.3b1: MCP/Music Assistant tool names and Done->Готово."""
+
+    def test_tool_name_sanitization_bijection_collisions_and_length_limit(self) -> None:
+        import re
+
+        valid_re = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+        long_mcp = "music-assistant__" + "very_long_action_name_" * 4
+        ha_names = [
+            "homeassistant__GetLiveContext",
+            "intent__HassTurnOn",
+            "music-assistant__play_media",
+            "music_assistant__play_media",
+            "play-media",
+            "esphome-device-builder__compile.firmware",
+            "1c-server__get-status",
+            long_mcp,
+        ]
+        ha_to_wire, wire_to_ha = build_tool_name_maps(ha_names)
+
+        self.assertEqual(ha_to_wire["homeassistant__GetLiveContext"], "homeassistant__GetLiveContext")
+        self.assertEqual(ha_to_wire["intent__HassTurnOn"], "intent__HassTurnOn")
+        self.assertEqual(ha_to_wire["music_assistant__play_media"], "music_assistant__play_media")
+        self.assertEqual(len(ha_to_wire), len(ha_names))
+        self.assertEqual(len(wire_to_ha), len(ha_names))
+        self.assertNotEqual(
+            ha_to_wire["music-assistant__play_media"],
+            ha_to_wire["music_assistant__play_media"],
+        )
+        for ha_name, wire_name in ha_to_wire.items():
+            self.assertRegex(wire_name, valid_re)
+            self.assertLessEqual(len(wire_name), MAX_API_TOOL_NAME_LENGTH)
+            self.assertEqual(wire_to_ha[wire_name], ha_name)
+
+        self.assertEqual(sanitize_api_tool_name("music-assistant__search"), "music_assistant__search")
+        self.assertEqual(sanitize_api_tool_name("1c-server__ping"), "_1c_server__ping")
+
+    def test_stt_short_language_codes_legacy_compat_and_prompt_without_done(self) -> None:
+        self.assertEqual(DEFAULT_STT_LANGUAGE, "ru")
+        self.assertEqual(STT_LANGUAGES, ["ru", "en", "kk"])
+        self.assertEqual(STT_SUPPORTED_LANGUAGES[0], "ru")
+        self.assertIn("ru-RU", STT_SUPPORTED_LANGUAGES)
+
+        sub = types.SimpleNamespace(
+            subentry_id="sub_stt_1", subentry_type="stt", title="SaluteSpeech STT", data={"stt_language": "ru-RU"}
+        )
+        entry = types.SimpleNamespace(
+            data={"cloud_ru_api_key": "test_cloud_key"},
+            subentries={"sub_stt_1": sub},
+            runtime_data=GigaChatRuntimeData(),
+        )
+        self.assertEqual(SaluteSpeechSTTEntity(entry, sub).supported_languages, STT_SUPPORTED_LANGUAGES)
+
+        schema = _gigachat_config_option_schema(
+            types.SimpleNamespace(_apis=[]),
+            is_new=False,
+            subentry_type="stt",
+            options={"stt_language": "ru-RU"},
+            entry_data={"cloud_ru_api_key": "test_cloud_key"},
+        )
+        lang_key = next(k for k in schema if getattr(k, "schema", k) == "stt_language")
+        self.assertEqual(lang_key.default, "ru")
+        self.assertEqual([opt["value"] for opt in schema[lang_key].config["options"]], ["ru", "en", "kk"])
+
+        self.assertNotIn("done", DEFAULT_PROMPT.lower())
+        self.assertNotIn("done", build_smart_home_system_addon(["homeassistant__GetLiveContext"]).lower())
+
+    def test_multi_turn_history_roundtrip_cloud_ru_and_sber_studio(self) -> None:
+        from homeassistant.components import conversation
+
+        ha_names = [
+            "homeassistant__GetLiveContext",
+            "music-assistant__search",
+            "plex-mcp__search",
+            "play-media",
+        ]
+        ha_to_wire, wire_to_ha = build_tool_name_maps(ha_names)
+
+        self.assertEqual(
+            resolve_tool_name_to_ha("music_assistant__search", ha_to_wire, wire_to_ha),
+            "music-assistant__search",
+        )
+        self.assertEqual(
+            resolve_tool_name_to_ha("music-assistant__search", ha_to_wire, wire_to_ha),
+            "music-assistant__search",
+        )
+        self.assertEqual(
+            resolve_tool_name_to_ha("play_media", ha_to_wire, wire_to_ha),
+            "play-media",
+        )
+        self.assertIsNone(resolve_tool_name_to_ha("nonexistent-tool", ha_to_wire, wire_to_ha))
+
+        fake_tool = types.SimpleNamespace(
+            name="music-assistant__search", description="Search", parameters={}
+        )
+        spec = _format_tool(fake_tool, None, wire_name=ha_to_wire["music-assistant__search"])
+        self.assertEqual(spec["name"], "music_assistant__search")
+
+        tc_plex = types.SimpleNamespace(
+            id="call_plex", tool_name="plex-mcp__search", tool_args={"query": "Dune"}
+        )
+        tc_play = types.SimpleNamespace(
+            id="call_play", tool_name="play-media", tool_args={"title": "Моя волна"}
+        )
+        contents = [
+            conversation.SystemContent("Sys"),
+            conversation.UserContent("Моя волна"),
+            conversation.AssistantContent("ag", "", [tc_plex, tc_play]),
+            conversation.ToolResultContent(
+                "ag", "call_plex", "plex-mcp__search", types.SimpleNamespace(data={"ok": 1}, error=False)
+            ),
+            conversation.ToolResultContent(
+                "ag", "call_play", "play-media", types.SimpleNamespace(data={"playing": True}, error=False)
+            ),
+        ]
+
+        openai_msgs = _build_openai_messages(
+            contents, has_tools=True, ha_to_wire=ha_to_wire, wire_to_ha=wire_to_ha
+        )
+        asst_openai = next(m for m in openai_msgs if m["role"] == "assistant")
+        self.assertEqual(
+            [tc["function"]["name"] for tc in asst_openai["tool_calls"]],
+            ["plex_mcp__search", "play_media"],
+        )
+        self.assertEqual(
+            [m["tool_call_id"] for m in openai_msgs if m["role"] == "tool"],
+            ["call_plex", "call_play"],
+        )
+
+        sber_msgs = _build_gigachat_messages(
+            contents, has_tools=True, ha_to_wire=ha_to_wire, wire_to_ha=wire_to_ha
+        )
+        self.assertEqual(
+            [m["function_call"]["name"] for m in sber_msgs if m["role"] == "assistant" and "function_call" in m],
+            ["plex_mcp__search", "play_media"],
+        )
+        self.assertEqual(
+            [m["name"] for m in sber_msgs if m["role"] == "function"],
+            ["plex_mcp__search", "play_media"],
+        )
 
 
 if __name__ == "__main__":
