@@ -63,6 +63,7 @@ from .const import (
 from .helpers import (
     build_smart_home_system_addon,
     build_tool_name_maps,
+    classify_model_provider,
     clean_auth_key,
     estimate_gigachat_cost_rub,
     format_structured_output_instruction,
@@ -737,11 +738,23 @@ class GigaChatBaseLLMEntity(Entity):
             elif declared_names is not None:
                 ha_to_wire = {n: n for n in declared_names}
                 wire_to_ha = {n: n for n in declared_names}
-        cloud_model = (
-            model_name
-            if ("/" in model_name or model_name == "auto")
-            else DEFAULT_CLOUD_RU_CHAT_MODEL
-        )
+        cleaned_model = model_name.strip()
+        if classify_model_provider(cleaned_model) != "cloud_ru":
+            if self.auto_fallback:
+                _LOGGER.warning(
+                    "Model '%s' is not a valid Cloud.ru model ID; auto_fallback enabled, switching to %s",
+                    model_name,
+                    DEFAULT_CLOUD_RU_CHAT_MODEL,
+                )
+                cloud_model = DEFAULT_CLOUD_RU_CHAT_MODEL
+            else:
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN,
+                    translation_key="invalid_model_format",
+                    translation_placeholders={"model": model_name},
+                )
+        else:
+            cloud_model = cleaned_model
         candidates = [cloud_model]
         if self.auto_fallback:
             for fb in (
@@ -946,17 +959,79 @@ class GigaChatBaseLLMEntity(Entity):
             )
             temperature = float(RECOMMENDED_TEMPERATURE)
             max_tokens = int(RECOMMENDED_MAX_TOKENS)
+            use_cloud_ru = bool(
+                self.cloud_ru_api_key
+                and not self.is_cloud_ru_exhausted()
+                and not self.auth_key
+            )
         else:
-            raw_model = str(options.get(CONF_CHAT_MODEL, self.default_model))
+            raw_model = str(options.get(CONF_CHAT_MODEL, self.default_model)).strip()
             model_name = _LEGACY_MODEL_MAP.get(raw_model, raw_model)
             temperature = float(options.get(CONF_TEMPERATURE, RECOMMENDED_TEMPERATURE))
             max_tokens = int(options.get(CONF_MAX_TOKENS, RECOMMENDED_MAX_TOKENS))
 
-        use_cloud_ru = bool(
-            self.cloud_ru_api_key
-            and not self.is_cloud_ru_exhausted()
-            and ("/" in model_name or model_name == "auto" or not self.auth_key)
-        )
+            provider_kind = classify_model_provider(model_name)
+            if provider_kind == "invalid":
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN,
+                    translation_key="invalid_model_format",
+                    translation_placeholders={"model": raw_model or model_name},
+                )
+            if provider_kind == "cloud_ru":
+                if not self.cloud_ru_api_key:
+                    if self.auth_key and self.auto_fallback:
+                        _LOGGER.warning(
+                            "Cloud.ru key not configured for model '%s'; auto_fallback enabled, switching to Sber Studio (%s)",
+                            model_name,
+                            DEFAULT_SBER_STUDIO_CHAT_MODEL,
+                        )
+                        use_cloud_ru = False
+                        model_name = DEFAULT_SBER_STUDIO_CHAT_MODEL
+                    else:
+                        raise HomeAssistantError(
+                            translation_domain=DOMAIN,
+                            translation_key="missing_model_credentials",
+                            translation_placeholders={
+                                "model": model_name,
+                                "provider": "Cloud.ru",
+                            },
+                        )
+                elif self.is_cloud_ru_exhausted():
+                    if self.auth_key and self.auto_fallback:
+                        use_cloud_ru = False
+                        model_name = DEFAULT_SBER_STUDIO_CHAT_MODEL
+                    else:
+                        raise HomeAssistantError(
+                            translation_domain=DOMAIN,
+                            translation_key="insufficient_balance",
+                        )
+                else:
+                    use_cloud_ru = True
+            else:
+                if not self.auth_key:
+                    if (
+                        self.cloud_ru_api_key
+                        and not self.is_cloud_ru_exhausted()
+                        and self.auto_fallback
+                    ):
+                        _LOGGER.warning(
+                            "Sber Studio key not configured for model '%s'; auto_fallback enabled, switching to Cloud.ru (%s)",
+                            model_name,
+                            DEFAULT_CLOUD_RU_CHAT_MODEL,
+                        )
+                        use_cloud_ru = True
+                        model_name = DEFAULT_CLOUD_RU_CHAT_MODEL
+                    else:
+                        raise HomeAssistantError(
+                            translation_domain=DOMAIN,
+                            translation_key="missing_model_credentials",
+                            translation_placeholders={
+                                "model": model_name,
+                                "provider": "Sber Studio",
+                            },
+                        )
+                else:
+                    use_cloud_ru = False
 
         def _build_tools(
             *, include_examples: bool, drop_get_datetime: bool
@@ -1035,8 +1110,15 @@ class GigaChatBaseLLMEntity(Entity):
                 else:
                     raise
 
-        if "/" in model_name or model_name == "auto":
-            model_name = DEFAULT_SBER_STUDIO_CHAT_MODEL
+        if classify_model_provider(model_name) != "sber_studio":
+            if self.auto_fallback:
+                model_name = DEFAULT_SBER_STUDIO_CHAT_MODEL
+            else:
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN,
+                    translation_key="invalid_model_format",
+                    translation_placeholders={"model": model_name},
+                )
         model_name = _LEGACY_MODEL_MAP.get(model_name, model_name)
 
         sber_declared_names: list[str] | None = (

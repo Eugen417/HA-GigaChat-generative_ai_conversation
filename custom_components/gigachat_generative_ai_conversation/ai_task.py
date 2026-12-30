@@ -46,6 +46,7 @@ from .helpers import (
     EVALUATE_SYSTEM_PROMPT,
     build_evaluation_json_schema,
     build_sber_eval_messages,
+    classify_model_provider,
     detect_image_mime,
     estimate_gigachat_cost_rub,
     extract_evaluation_observation,
@@ -256,9 +257,48 @@ class GigaChatAITaskEntity(ai_task.AITaskEntity, GigaChatBaseLLMEntity):
                 )
             )
 
-        prefer_sber = bool(self.auth_key) and (
-            "/" not in self.model or not self.cloud_ru_api_key
-        )
+        is_recommended = bool(self.subentry.data.get(CONF_RECOMMENDED, True))
+        if is_recommended:
+            prefer_sber = bool(self.auth_key) or not bool(self.cloud_ru_api_key)
+        else:
+            raw_model = self.model.strip()
+            kind = classify_model_provider(raw_model)
+            if kind == "invalid":
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN,
+                    translation_key="invalid_model_format",
+                    translation_placeholders={"model": raw_model},
+                )
+            if kind == "cloud_ru":
+                if not self.cloud_ru_api_key:
+                    if self.auth_key and self.auto_fallback:
+                        prefer_sber = True
+                    else:
+                        raise HomeAssistantError(
+                            translation_domain=DOMAIN,
+                            translation_key="missing_model_credentials",
+                            translation_placeholders={
+                                "model": raw_model,
+                                "provider": "Cloud.ru",
+                            },
+                        )
+                else:
+                    prefer_sber = False
+            else:
+                if not self.auth_key:
+                    if self.cloud_ru_api_key and self.auto_fallback:
+                        prefer_sber = False
+                    else:
+                        raise HomeAssistantError(
+                            translation_domain=DOMAIN,
+                            translation_key="missing_model_credentials",
+                            translation_placeholders={
+                                "model": raw_model,
+                                "provider": "Sber Studio",
+                            },
+                        )
+                else:
+                    prefer_sber = True
 
         if prefer_sber:
             try:
@@ -266,10 +306,10 @@ class GigaChatAITaskEntity(ai_task.AITaskEntity, GigaChatBaseLLMEntity):
                     prepared_images, prompt_text, chat_log
                 )
             except HomeAssistantError as sber_err:
-                if not self.cloud_ru_api_key:
+                if not (self.cloud_ru_api_key and self.auto_fallback):
                     raise
                 _LOGGER.warning(
-                    "Sber Studio Vision failed (%s), falling back to Cloud.ru VLM",
+                    "Sber Studio Vision failed (%s); auto_fallback enabled, falling back to Cloud.ru VLM",
                     sber_err,
                 )
 
@@ -279,10 +319,10 @@ class GigaChatAITaskEntity(ai_task.AITaskEntity, GigaChatBaseLLMEntity):
                     prepared_images, prompt_text, chat_log
                 )
             except HomeAssistantError as cloud_err:
-                if not self.auth_key or prefer_sber:
+                if not (self.auth_key and self.auto_fallback) or prefer_sber:
                     raise
                 _LOGGER.warning(
-                    "Cloud.ru VLM failed (%s), falling back to Sber Studio Vision",
+                    "Cloud.ru VLM failed (%s); auto_fallback enabled, falling back to Sber Studio Vision",
                     cloud_err,
                 )
 
@@ -308,11 +348,21 @@ class GigaChatAITaskEntity(ai_task.AITaskEntity, GigaChatBaseLLMEntity):
             )
         content_parts.append({"type": "text", "text": prompt_text})
 
+        is_recommended = bool(self.subentry.data.get(CONF_RECOMMENDED, True))
+        raw_model = self.model.strip()
         candidates: list[str] = []
-        if "/" in self.model and is_cloud_ru_vision_model(self.model):
-            candidates.append(self.model)
-        else:
+        if is_recommended:
             candidates.append(DEFAULT_VISION_MODEL)
+        elif classify_model_provider(raw_model) == "cloud_ru":
+            candidates.append(raw_model)
+        elif self.auto_fallback:
+            candidates.append(DEFAULT_VISION_MODEL)
+        else:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="invalid_model_format",
+                translation_placeholders={"model": raw_model},
+            )
         if self.auto_fallback:
             for fb in (
                 DEFAULT_VISION_MODEL,
@@ -416,11 +466,21 @@ class GigaChatAITaskEntity(ai_task.AITaskEntity, GigaChatBaseLLMEntity):
                 )
                 uploaded_file_ids.append(file_id)
 
+            is_recommended = bool(self.subentry.data.get(CONF_RECOMMENDED, True))
+            raw_model = self.model.strip()
             vision_candidates: list[str] = []
-            if "/" not in self.model and "ultra" not in self.model.lower():
-                vision_candidates.append(self.model)
-            else:
+            if is_recommended:
                 vision_candidates.append(DEFAULT_SBER_VISION_MODEL)
+            elif classify_model_provider(raw_model) == "sber_studio":
+                vision_candidates.append(raw_model)
+            elif self.auto_fallback:
+                vision_candidates.append(DEFAULT_SBER_VISION_MODEL)
+            else:
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN,
+                    translation_key="invalid_model_format",
+                    translation_placeholders={"model": raw_model},
+                )
             if self.auto_fallback:
                 for fb in (DEFAULT_SBER_VISION_MODEL, "GigaChat-2-Max", "GigaChat-2"):
                     if fb not in vision_candidates:
@@ -735,13 +795,17 @@ class GigaChatAIEvaluationEntity(ai_task.AITaskEntity, GigaChatBaseLLMEntity):
         user_text: str,
     ) -> tuple[str, str]:
         """Run evaluation against Cloud.ru Foundation Models."""
-        effective_model = (
-            model_name
-            if ("/" in model_name or model_name == "auto")
-            else DEFAULT_VISION_MODEL
-        )
-        if images and not is_cloud_ru_vision_model(effective_model):
+        cleaned_model = model_name.strip()
+        if classify_model_provider(cleaned_model) == "cloud_ru":
+            effective_model = cleaned_model
+        elif self.auto_fallback or bool(self.subentry.data.get(CONF_RECOMMENDED, True)):
             effective_model = DEFAULT_VISION_MODEL
+        else:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="invalid_model_format",
+                translation_placeholders={"model": model_name},
+            )
 
         prompt_body = (
             f"{user_text}\n\n/no_think"
@@ -879,20 +943,22 @@ class GigaChatAIEvaluationEntity(ai_task.AITaskEntity, GigaChatBaseLLMEntity):
 
             eval_schema = build_evaluation_json_schema(task.questions)
             sys_prompt = f"{EVALUATE_SYSTEM_PROMPT}\n\nJSON Schema:\n{json_dumps(eval_schema)}"
-            primary_model = (
-                DEFAULT_SBER_VISION_MODEL
-                if (
-                    "/" in model_name
-                    or (
-                        images
-                        and model_name
-                        not in ("GigaChat-2-Max", "GigaChat-2-Pro")
-                    )
+            is_recommended = bool(self.subentry.data.get(CONF_RECOMMENDED, True))
+            cleaned_model = model_name.strip()
+            if is_recommended:
+                primary_model = DEFAULT_SBER_VISION_MODEL
+            elif classify_model_provider(cleaned_model) == "sber_studio":
+                primary_model = cleaned_model
+            elif self.auto_fallback:
+                primary_model = DEFAULT_SBER_VISION_MODEL
+            else:
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN,
+                    translation_key="invalid_model_format",
+                    translation_placeholders={"model": model_name},
                 )
-                else model_name
-            )
             candidates = [primary_model]
-            if images and "GigaChat-2-Pro" not in candidates:
+            if (is_recommended or self.auto_fallback) and images and "GigaChat-2-Pro" not in candidates:
                 candidates.append("GigaChat-2-Pro")
 
             messages = build_sber_eval_messages(sys_prompt, user_text, uploaded_ids)
@@ -999,25 +1065,71 @@ class GigaChatAIEvaluationEntity(ai_task.AITaskEntity, GigaChatBaseLLMEntity):
             )
 
         images, user_text = await self._async_prepare_eval_inputs(task)
-        use_cloud_ru = bool(
-            self.cloud_ru_api_key
-            and not self.is_cloud_ru_exhausted()
-            and (
-                "/" in model_name
-                or model_name == "auto"
-                or not self.auth_key
-                or (bool(images) and is_recommended)
+        if is_recommended:
+            use_cloud_ru = bool(
+                self.cloud_ru_api_key
+                and not self.is_cloud_ru_exhausted()
+                and (not self.auth_key or bool(images))
             )
-        )
-        used_provider_model = (
-            (
-                model_name
-                if ("/" in model_name or model_name == "auto")
-                else DEFAULT_VISION_MODEL
+            model_name = (
+                DEFAULT_VISION_MODEL if use_cloud_ru else DEFAULT_SBER_VISION_MODEL
             )
-            if use_cloud_ru
-            else model_name
-        )
+            used_provider_model = model_name
+        else:
+            model_name = model_name.strip()
+            kind = classify_model_provider(model_name)
+            if kind == "invalid":
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN,
+                    translation_key="invalid_model_format",
+                    translation_placeholders={"model": model_name},
+                )
+            if kind == "cloud_ru":
+                if not self.cloud_ru_api_key:
+                    if self.auth_key and self.auto_fallback:
+                        use_cloud_ru = False
+                        model_name = DEFAULT_SBER_VISION_MODEL
+                    else:
+                        raise HomeAssistantError(
+                            translation_domain=DOMAIN,
+                            translation_key="missing_model_credentials",
+                            translation_placeholders={
+                                "model": model_name,
+                                "provider": "Cloud.ru",
+                            },
+                        )
+                elif self.is_cloud_ru_exhausted():
+                    if self.auth_key and self.auto_fallback:
+                        use_cloud_ru = False
+                        model_name = DEFAULT_SBER_VISION_MODEL
+                    else:
+                        raise HomeAssistantError(
+                            translation_domain=DOMAIN,
+                            translation_key="insufficient_balance",
+                        )
+                else:
+                    use_cloud_ru = True
+            else:
+                if not self.auth_key:
+                    if (
+                        self.cloud_ru_api_key
+                        and not self.is_cloud_ru_exhausted()
+                        and self.auto_fallback
+                    ):
+                        use_cloud_ru = True
+                        model_name = DEFAULT_VISION_MODEL
+                    else:
+                        raise HomeAssistantError(
+                            translation_domain=DOMAIN,
+                            translation_key="missing_model_credentials",
+                            translation_placeholders={
+                                "model": model_name,
+                                "provider": "Sber Studio",
+                            },
+                        )
+                else:
+                    use_cloud_ru = False
+            used_provider_model = model_name
 
         try:
             if use_cloud_ru:
@@ -1029,16 +1141,14 @@ class GigaChatAIEvaluationEntity(ai_task.AITaskEntity, GigaChatBaseLLMEntity):
                     err_s = str(cloud_err)
                     if "402" in err_s or "Not enough money" in err_s:
                         self.mark_cloud_ru_exhausted()
-                    if not self.auth_key:
+                    if not (self.auth_key and self.auto_fallback):
                         raise
                     _LOGGER.warning(
-                        "Cloud.ru Evaluate failed (%s), falling back to Sber Studio (%s)",
+                        "Cloud.ru Evaluate failed (%s); auto_fallback enabled, switching to Sber Studio (%s)",
                         cloud_err,
                         DEFAULT_SBER_VISION_MODEL,
                     )
-                    used_provider_model = (
-                        DEFAULT_SBER_VISION_MODEL if is_recommended else model_name
-                    )
+                    used_provider_model = DEFAULT_SBER_VISION_MODEL
                     raw_content, finish_reason = await self._async_evaluate_sber(
                         task,
                         used_provider_model,
@@ -1053,15 +1163,23 @@ class GigaChatAIEvaluationEntity(ai_task.AITaskEntity, GigaChatBaseLLMEntity):
                         task, model_name, temperature, max_tokens, images, user_text
                     )
                 except HomeAssistantError as sber_err:
-                    if not self.cloud_ru_api_key or self.is_cloud_ru_exhausted():
+                    if (
+                        not (self.cloud_ru_api_key and self.auto_fallback)
+                        or self.is_cloud_ru_exhausted()
+                    ):
                         raise
                     _LOGGER.warning(
-                        "Sber Studio Evaluate failed (%s), falling back to Cloud.ru",
+                        "Sber Studio Evaluate failed (%s); auto_fallback enabled, switching to Cloud.ru",
                         sber_err,
                     )
                     used_provider_model = DEFAULT_VISION_MODEL
                     raw_content, finish_reason = await self._async_evaluate_cloud_ru(
-                        task, model_name, temperature, max_tokens, images, user_text
+                        task,
+                        used_provider_model,
+                        temperature,
+                        max_tokens,
+                        images,
+                        user_text,
                     )
         except HomeAssistantError:
             raise
