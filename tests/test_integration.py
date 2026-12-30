@@ -81,6 +81,10 @@ class TestRepositoryStandards(unittest.TestCase):
                     re.search(r"https?://", obj, flags=re.IGNORECASE),
                     f"Direct URL found in translation at '{path}': {obj}",
                 )
+                self.assertIsNone(
+                    re.search(r"'\{[a-zA-Z0-9_]+\}'", obj),
+                    f"Single-quoted placeholder forbidden by hassfest at '{path}': {obj}",
+                )
 
         for label, doc in (("strings", strings), ("en", en), ("ru", ru)):
             _check_no_angle_brackets(doc, label)
