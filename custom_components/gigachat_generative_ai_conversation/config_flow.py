@@ -109,7 +109,11 @@ from .const import (
     TTS_MODELS,
     get_recommended_model,
 )
-from .helpers import clean_auth_key, is_sber_studio_base64_key
+from .helpers import (
+    classify_model_provider,
+    clean_auth_key,
+    is_sber_studio_base64_key,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -159,6 +163,33 @@ def _wrap_subentry_schema(schema: dict[Any, Any]) -> Any:
     if _HAS_FIELD_VISIBILITY and probatio is not None:
         return probatio.Schema(schema)
     return vol.Schema(schema)
+
+
+def _validate_selected_chat_model(
+    subentry_type: str,
+    user_input: Mapping[str, Any],
+    entry_data: Mapping[str, Any],
+) -> str | None:
+    """Validate manually selected/typed chat_model against format and active keys."""
+    if bool(user_input.get(CONF_RECOMMENDED, False)):
+        return None
+    if subentry_type not in (
+        SUBENTRY_TYPE_CONVERSATION,
+        SUBENTRY_TYPE_AI_TASK_DATA,
+        SUBENTRY_TYPE_AI_TASK_EVALUATE,
+    ):
+        return None
+    chat_model = str(user_input.get(CONF_CHAT_MODEL) or "").strip()
+    kind = classify_model_provider(chat_model)
+    if kind == "invalid":
+        return "invalid_cloud_ru_model"
+    has_cloud_ru = bool(str(entry_data.get(CONF_CLOUD_RU_API_KEY, "")).strip())
+    has_sber_studio = bool(str(entry_data.get(CONF_AUTH_KEY, "")).strip())
+    if kind == "cloud_ru" and not has_cloud_ru:
+        return "missing_provider_key"
+    if kind == "sber_studio" and not has_sber_studio:
+        return "missing_provider_key"
+    return None
 
 
 async def _async_validate_credentials(
@@ -647,18 +678,35 @@ class GigaChatAISubentryFlowHandler(ConfigSubentryFlow):
                     user_input[CONF_MAX_TOKENS] = RECOMMENDED_EVALUATE_MAX_TOKENS
                 elif self._subentry_type == SUBENTRY_TYPE_AI_TASK_IMAGE:
                     user_input[CONF_IMAGE_MODEL] = rec_model
+            else:
+                if CONF_CHAT_MODEL in user_input:
+                    user_input[CONF_CHAT_MODEL] = str(
+                        user_input[CONF_CHAT_MODEL] or ""
+                    ).strip()
+                model_err = _validate_selected_chat_model(
+                    self._subentry_type, user_input, entry_data
+                )
+                if model_err is not None:
+                    errors[CONF_CHAT_MODEL] = model_err
+                    base_opts = (
+                        {}
+                        if self._is_new
+                        else dict(self._get_reconfigure_subentry().data)
+                    )
+                    options = {**base_opts, **user_input}
 
-            if self._is_new:
-                return self.async_create_entry(
-                    title=user_input.pop(CONF_NAME),
+            if not errors:
+                if self._is_new:
+                    return self.async_create_entry(
+                        title=user_input.pop(CONF_NAME),
+                        data=user_input,
+                    )
+
+                return self.async_update_reload_and_abort(
+                    entry,
+                    self._get_reconfigure_subentry(),
                     data=user_input,
                 )
-
-            return self.async_update_reload_and_abort(
-                entry,
-                self._get_reconfigure_subentry(),
-                data=user_input,
-            )
 
         schema = _gigachat_config_option_schema(
             self.hass,

@@ -68,6 +68,10 @@
       "abort": {
         "entry_not_loaded": "Cannot configure while integration is not loaded."
       },
+      "error": {
+        "invalid_cloud_ru_model": "Enter the full Cloud.ru model ID with provider prefix (for example, qwen/qwen3.7-flash) or select a model from the list.",
+        "missing_provider_key": "The selected model requires an API key for its platform (Cloud.ru or Sber Studio)."
+      },
       "entry_type": "Conversation agent",
       "initiate_flow": {
         "reconfigure": "Configure conversation agent",
@@ -139,6 +143,10 @@
       "abort": {
         "entry_not_loaded": "Cannot configure while integration is not loaded."
       },
+      "error": {
+        "invalid_cloud_ru_model": "Enter the full Cloud.ru model ID with provider prefix (for example, qwen/qwen3.7-flash) or select a model from the list.",
+        "missing_provider_key": "The selected model requires an API key for its platform (Cloud.ru or Sber Studio)."
+      },
       "entry_type": "AI task (text, data & Vision)",
       "initiate_flow": {
         "reconfigure": "Configure AI task",
@@ -189,6 +197,10 @@
       "abort": {
         "entry_not_loaded": "Cannot configure while integration is not loaded."
       },
+      "error": {
+        "invalid_cloud_ru_model": "Enter the full Cloud.ru model ID with provider prefix (for example, qwen/qwen3.7-flash) or select a model from the list.",
+        "missing_provider_key": "The selected model requires an API key for its platform (Cloud.ru or Sber Studio)."
+      },
       "entry_type": "AI task evaluation",
       "initiate_flow": {
         "reconfigure": "Configure AI task evaluation",
@@ -206,7 +218,7 @@
           },
           "data_description": {
             "recommended": "Uncheck to choose a specific evaluation model, temperature, and token limit.",
-            "chat_model": "Used for `ai_task.evaluate` (Decisions). Camera snapshots automatically use a Vision-capable model.",
+            "chat_model": "Used for `ai_task.evaluate` (Decisions). Choose a Vision-capable model when evaluating camera snapshots.",
             "temperature": "Default `0.0` for consistent decisions."
           }
         }
@@ -256,6 +268,12 @@
     },
     "insufficient_balance": {
       "message": "Insufficient Cloud.ru balance (402). Top up your Cloud.ru account or add a Sber Studio Authorization Key."
+    },
+    "invalid_model_format": {
+      "message": "Invalid model ID `{model}`. Cloud.ru models require a provider prefix with `/` (for example, `qwen/qwen3.7-flash`), and Sber Studio models start with `GigaChat`."
+    },
+    "missing_model_credentials": {
+      "message": "Model `{model}` cannot be used because the {provider} API key is not configured. Select an available model or enable automatic fallback."
     }
   }
 }

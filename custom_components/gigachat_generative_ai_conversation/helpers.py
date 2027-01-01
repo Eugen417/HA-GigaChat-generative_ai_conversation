@@ -10,7 +10,7 @@ import logging
 import math
 from pathlib import Path
 import re
-from typing import Any
+from typing import Any, Literal
 
 try:
     import probatio
@@ -79,6 +79,23 @@ def is_sber_studio_base64_key(key: str) -> bool:
         return len(parts) == 2 and len(parts[0]) >= 16 and len(parts[1]) >= 16
     except Exception:  # noqa: BLE001
         return False
+
+
+def classify_model_provider(
+    model_name: str,
+) -> Literal["cloud_ru", "sber_studio", "invalid"]:
+    """Classify a model ID as Cloud.ru ('provider/model' or 'auto'), Sber Studio ('GigaChat*'), or invalid."""
+    cleaned = model_name.strip()
+    if not cleaned:
+        return "invalid"
+    if cleaned == "auto":
+        return "cloud_ru"
+    if "/" in cleaned:
+        provider, _, slug = cleaned.partition("/")
+        return "cloud_ru" if (provider.strip() and slug.strip()) else "invalid"
+    if cleaned.startswith("GigaChat"):
+        return "sber_studio"
+    return "invalid"
 
 
 def detect_image_mime(data: bytes, fallback: str = "image/jpeg") -> str:

@@ -81,6 +81,10 @@ class TestRepositoryStandards(unittest.TestCase):
                     re.search(r"https?://", obj, flags=re.IGNORECASE),
                     f"Direct URL found in translation at '{path}': {obj}",
                 )
+                self.assertIsNone(
+                    re.search(r"'\{[a-zA-Z0-9_]+\}'", obj),
+                    f"Single-quoted placeholder forbidden by hassfest at '{path}': {obj}",
+                )
 
         for label, doc in (("strings", strings), ("en", en), ("ru", ru)):
             _check_no_angle_brackets(doc, label)
@@ -279,12 +283,18 @@ def _install_ha_stubs_if_needed() -> None:
         ConversationInput=type("ConversationInput", (), {}),
         ConversationResult=type("ConversationResult", (), {}),
     )
+    import enum
+
+    class _AITaskEntityFeature(enum.IntFlag):
+        GENERATE_DATA = 1
+        GENERATE_IMAGE = 2
+        SUPPORT_ATTACHMENTS = 4
+        EVALUATE = 8
+
     ha_ai = _mk(
         "homeassistant.components.ai_task",
         AITaskEntity=type("AITaskEntity", (), {}),
-        AITaskEntityFeature=types.SimpleNamespace(
-            GENERATE_DATA=1, GENERATE_IMAGE=2, SUPPORT_ATTACHMENTS=4, EVALUATE=8
-        ),
+        AITaskEntityFeature=_AITaskEntityFeature,
         EvaluationTask=type("EvaluationTask", (), {}),
         GenDataTask=type("GenDataTask", (), {}),
         GenDataTaskResult=type("GenDataTaskResult", (), {}),
@@ -356,6 +366,7 @@ from custom_components.gigachat_generative_ai_conversation.config_flow import ( 
     _async_validate_credentials,
     _build_main_credentials_schema,
     _gigachat_config_option_schema,
+    _validate_selected_chat_model,
 )
 from custom_components.gigachat_generative_ai_conversation.const import (  # noqa: E402
     DEFAULT_PROMPT,
@@ -381,6 +392,7 @@ from custom_components.gigachat_generative_ai_conversation.helpers import (  # n
     build_sber_eval_messages,
     build_smart_home_system_addon,
     build_tool_name_maps,
+    classify_model_provider,
     clean_auth_key,
     estimate_gigachat_cost_rub,
     extract_evaluation_observation,
@@ -1267,6 +1279,189 @@ class TestV133Regressions(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(ua == GIGACHAT_USER_AGENT for _, ua in calls))
         self.assertEqual(len(added), 1)
         self.assertEqual(added[0].content, "Готово")  # type: ignore[attr-defined]
+
+
+class TestV134NoSilentModelSubstitution(unittest.IsolatedAsyncioTestCase):
+    """Regression suite for 1.3.4b1: forbid silent paid model substitution."""
+
+    def test_classify_and_config_flow_rejects_unprefixed_cloud_model(self) -> None:
+        self.assertEqual(classify_model_provider("qwen/qwen3.7-flash"), "cloud_ru")
+        self.assertEqual(classify_model_provider("GigaChat/GigaChat-3-Pro"), "cloud_ru")
+        self.assertEqual(classify_model_provider("GigaChat-2-Pro"), "sber_studio")
+        self.assertEqual(classify_model_provider("Qwen3.7-flash"), "invalid")
+        self.assertEqual(classify_model_provider("gpt-oss-20b"), "invalid")
+        self.assertEqual(classify_model_provider("/broken"), "invalid")
+
+        both_keys = {
+            "cloud_ru_api_key": "cloud_secret",
+            "auth_key": "dGVzdF9jbGllbnRfaWRfMTIzNDU6dGVzdF9zZWNyZXRfMTIzNDU=",
+        }
+        self.assertEqual(
+            _validate_selected_chat_model(
+                "conversation",
+                {"recommended": False, "chat_model": "Qwen3.7-flash"},
+                both_keys,
+            ),
+            "invalid_cloud_ru_model",
+        )
+        self.assertIsNone(
+            _validate_selected_chat_model(
+                "conversation",
+                {"recommended": False, "chat_model": "qwen/qwen3.7-flash"},
+                {"cloud_ru_api_key": "cloud_secret"},
+            )
+        )
+        self.assertEqual(
+            _validate_selected_chat_model(
+                "conversation",
+                {"recommended": False, "chat_model": "GigaChat-2-Pro"},
+                {"cloud_ru_api_key": "cloud_secret"},
+            ),
+            "missing_provider_key",
+        )
+        self.assertEqual(
+            _validate_selected_chat_model(
+                "ai_task_evaluate",
+                {"recommended": False, "chat_model": "qwen/qwen3.7-flash"},
+                {"auth_key": "dGVzdF9jbGllbnRfaWRfMTIzNDU6dGVzdF9zZWNyZXRfMTIzNDU="},
+            ),
+            "missing_provider_key",
+        )
+
+    async def test_runtime_raises_honest_error_with_zero_http_calls(self) -> None:
+        from homeassistant.components import conversation
+        from homeassistant.exceptions import HomeAssistantError
+
+        http_calls: list[str] = []
+
+        class _BoomSession:
+            def post(self, url: str, **kwargs: object) -> object:
+                http_calls.append(url)
+                raise RuntimeError(f"Unexpected HTTP request to {url}")
+
+        class _FakeChatLog:
+            llm_api = None
+            unresponded_tool_results = False
+            content = [conversation.UserContent("Привет")]
+
+        sub_bad = types.SimpleNamespace(
+            subentry_id="sub_bad",
+            subentry_type="conversation",
+            title="GigaChat Conversation",
+            data={"recommended": False, "auto_fallback": False, "chat_model": "Qwen3.7-flash"},
+        )
+        entry_cloud = types.SimpleNamespace(
+            data={"cloud_ru_api_key": "cloud_secret"},
+            subentries={"sub_bad": sub_bad},
+            runtime_data=GigaChatRuntimeData(),
+        )
+        agent_bad = GigaChatConversationEntity(entry_cloud, sub_bad)
+        agent_bad.hass = None
+        agent_bad.entity_id = "conversation.gigachat"
+        agent_bad._get_http_session = lambda **k: _BoomSession()  # type: ignore[method-assign]
+
+        with self.assertRaises(HomeAssistantError) as ctx1:
+            await agent_bad._async_handle_chat_log(_FakeChatLog())  # type: ignore[arg-type]
+        self.assertEqual(ctx1.exception.kwargs.get("translation_key"), "invalid_model_format")
+        self.assertEqual(http_calls, [])
+
+        sub_sber = types.SimpleNamespace(
+            subentry_id="sub_sber",
+            subentry_type="conversation",
+            title="GigaChat Conversation",
+            data={"recommended": False, "auto_fallback": False, "chat_model": "GigaChat-2-Pro"},
+        )
+        agent_no_sber = GigaChatConversationEntity(entry_cloud, sub_sber)
+        agent_no_sber.hass = None
+        agent_no_sber.entity_id = "conversation.gigachat"
+        agent_no_sber._get_http_session = lambda **k: _BoomSession()  # type: ignore[method-assign]
+
+        with self.assertRaises(HomeAssistantError) as ctx2:
+            await agent_no_sber._async_handle_chat_log(_FakeChatLog())  # type: ignore[arg-type]
+        self.assertEqual(ctx2.exception.kwargs.get("translation_key"), "missing_model_credentials")
+        self.assertEqual(http_calls, [])
+
+    async def test_ai_task_vision_and_evaluate_do_not_silently_swap_to_expensive_qwen36_35b(self) -> None:
+        from custom_components.gigachat_generative_ai_conversation.ai_task import (
+            GigaChatAIEvaluationEntity,
+            GigaChatAITaskEntity,
+        )
+
+        sent_models: list[str] = []
+
+        class _FakeResp:
+            status = 200
+
+            async def __aenter__(self) -> _FakeResp:
+                return self
+
+            async def __aexit__(self, *args: object) -> None:
+                return None
+
+            async def json(self) -> dict:
+                return {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": json.dumps(
+                                    {"observation": "ok", "answers": {"q1": {"noul": 0.9}}}
+                                )
+                            },
+                            "finish_reason": "stop",
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+                }
+
+        class _FakeSession:
+            def post(self, url: str, **kwargs: object) -> _FakeResp:
+                body = kwargs.get("json") or {}
+                sent_models.append(body.get("model", ""))  # type: ignore[union-attr]
+                return _FakeResp()
+
+        sub_eval = types.SimpleNamespace(
+            subentry_id="sub_eval",
+            subentry_type="ai_task_evaluate",
+            title="Eval",
+            data={"recommended": False, "auto_fallback": False, "chat_model": "openai/gpt-oss-20b"},
+        )
+        entry = types.SimpleNamespace(
+            data={"cloud_ru_api_key": "cloud_secret"},
+            subentries={"sub_eval": sub_eval},
+            runtime_data=GigaChatRuntimeData(),
+        )
+        eval_ent = GigaChatAIEvaluationEntity(entry, sub_eval)
+        eval_ent.hass = None
+        eval_ent._get_http_session = lambda **k: _FakeSession()  # type: ignore[method-assign]
+        task = types.SimpleNamespace(
+            name="Test",
+            state="on",
+            attachments=[],
+            questions={"q1": {"type": "noul", "instructions": "On?"}},
+        )
+        await eval_ent._async_evaluate_cloud_ru(
+            task, "openai/gpt-oss-20b", 0.0, 2000, [(b"img", "image/jpeg", "a.jpg")], "Prompt"
+        )
+        self.assertEqual(sent_models, ["openai/gpt-oss-20b"])
+
+        sent_models.clear()
+        sub_vis = types.SimpleNamespace(
+            subentry_id="sub_vis",
+            subentry_type="ai_task_data",
+            title="Task",
+            data={"recommended": False, "auto_fallback": False, "chat_model": "qwen/qwen3.7-flash"},
+        )
+        vis_ent = GigaChatAITaskEntity(entry, sub_vis)
+        vis_ent.hass = None
+        vis_ent.entity_id = "ai_task.gigachat"
+        vis_ent._get_http_session = lambda **k: _FakeSession()  # type: ignore[method-assign]
+        fake_log = types.SimpleNamespace(
+            async_add_assistant_content_without_tools=lambda _: None
+        )
+        await vis_ent._async_analyze_images_cloud_ru(
+            [(b"img", "image/jpeg", "a.jpg")], "Что на фото?", fake_log  # type: ignore[arg-type]
+        )
+        self.assertEqual(sent_models, ["qwen/qwen3.7-flash"])
 
 
 if __name__ == "__main__":
